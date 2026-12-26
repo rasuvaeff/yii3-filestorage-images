@@ -888,11 +888,13 @@ final class ImagickImageProcessorTest
     }
 
     /**
-     * The peak is not the read: the crop keeps a second copy of the frame
-     * while it runs (measured: exactly twice the frame). A budget the decoded
-     * frame fits one and a half times is therefore still refused — the limit
-     * is held to the encode, not put back after the read like the decoder
-     * limits — and one that holds two copies and the small rendition passes.
+     * The peak is not the read: a crop keeps its window beside the frame
+     * while it copies it — here 300x300 of 400x300, three quarters of a frame
+     * more. A budget the decoded frame fits one and a half times is therefore
+     * still refused — the limit is held to the encode, not put back after the
+     * read like the decoder limits — and one that holds three frames passes.
+     * (A crop whose window is the whole frame is not made at all:
+     * `FullFrameCropTest`.)
      */
     public function theBudgetCoversTheCropsSecondCopy(): void
     {
@@ -900,15 +902,18 @@ final class ImagickImageProcessorTest
 
         $png = (string) $this->truecolorPngSource(400, 300);
         $frame = $this->frameMemory($png);
+        // The budget is ImageMagick's total for the process: what an earlier
+        // test still holds is added, so only this source is measured.
+        $held = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY);
 
         $outcome = fn(int $budget): string => ImagickLimits::with(
             [\Imagick::RESOURCETYPE_DISK => 0],
-            static function () use ($png, $budget): string {
+            static function () use ($png, $budget, $held): string {
                 try {
-                    (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: $budget))->process(
+                    (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: $held + $budget))->process(
                         (new Psr17Factory())->createStream($png),
                         'image/png',
-                        new Preset(name: 'thumb', format: Format::Png, width: 40),
+                        new Preset(name: 'thumb', format: Format::Png, width: 40, height: 40, fit: Fit::Cover),
                     );
                 } catch (UnsupportedSourceException $e) {
                     return $e->getMessage();

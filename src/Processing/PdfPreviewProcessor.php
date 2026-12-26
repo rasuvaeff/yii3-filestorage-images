@@ -150,7 +150,7 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
 
                 $target = TargetSize::calculate($sourceWidth, $sourceHeight, $preset);
 
-                $image->cropImage($target->sourceWidth, $target->sourceHeight, $target->sourceX, $target->sourceY);
+                ImagickCrop::toWindow($image, $target);
                 $image->setImagePage(0, 0, 0, 0);
                 $image->resizeImage($target->width, $target->height, \Imagick::FILTER_LANCZOS, 1.0);
 
