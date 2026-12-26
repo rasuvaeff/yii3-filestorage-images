@@ -152,9 +152,9 @@ final class WarmCommand extends Command
         ));
 
         // A preset above version 1 has older physical objects behind it by
-        // construction: they stay valid until their last consumer's cache
-        // expires, and then they are orphans for filestorage:gc --orphans to
-        // collect — warming deliberately does not delete them.
+        // construction. Nothing collects them while the file lives: gc goes by
+        // the file's row, and a rendition of any version belongs to its file.
+        // They go with the file; warming deliberately does not delete them.
         $versioned = [];
         foreach ($presetNames as $presetName) {
             $preset = $this->presets->get($presetName);
@@ -165,8 +165,8 @@ final class WarmCommand extends Command
 
         if ($versioned !== []) {
             $io->text(sprintf(
-                'Presets above version 1: %s. Older renditions remain valid and become orphans — '
-                . 'filestorage:gc --orphans is the cleaner.',
+                'Presets above version 1: %s. Renditions of the older versions stay in the store until their file '
+                . 'is removed: they belong to a live file, so filestorage:gc --orphans does not collect them.',
                 implode(', ', $versioned),
             ));
         }
