@@ -22,6 +22,7 @@ use Rasuvaeff\Yii3FilestorageImages\Processing\ImageProcessorInterface;
 use Rasuvaeff\Yii3FilestorageImages\Processing\ProcessedImage;
 use Rasuvaeff\Yii3FilestorageImages\Srcset;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\DerivativeAwareMemoryStore;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\DerivativeUrlMemoryStore;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Doubles;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Fixtures;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\PredictableMutexFactory;
@@ -55,7 +56,7 @@ final class SrcsetTest
         $srcset = Srcset::for($this->derivatives(new SignedProxyUrlGenerator()), $this->presets(), Fixtures::file());
 
         Assert::string($srcset)->contains('wide/1767229200 800w');
-        Assert::false(str_contains((string) $srcset, 'poster'));
+        Assert::false(str_contains($srcset, 'poster'));
     }
 
     /** A chosen subset is an intersection with the whitelist, in the given order. */
@@ -144,6 +145,30 @@ final class SrcsetTest
                 Fixtures::file(),
             ),
             'https://app.example.test/files/file-1/thumb/1767229200 100w',
+        );
+    }
+
+    /**
+     * Review 1.0 #12, the remainder. On a store with URLs every candidate is
+     * generated before its URL is minted; a rendition over its preset's
+     * `maxBytes` came out of `ensure()` as core's `SizeLimitExceededException`,
+     * which nothing here caught — the page lost its render to one preset. It
+     * is left out like any other preset that cannot be produced.
+     */
+    public function aPresetOverItsByteCapIsLeftOut(): void
+    {
+        // The double renders "processed:<name>-v1": 18 bytes for `thumb`.
+        $presets = new PresetRegistry([
+            new Preset(name: 'thumb', format: Format::Webp, width: 100, maxBytes: 17),
+            new Preset(name: 'wide', format: Format::Webp, width: 800),
+        ]);
+        $store = new DerivativeAwareMemoryStore();
+        $store->setObject(Fixtures::file()->relativePath, 'original bytes');
+        $stores = new StoreRegistry([new DerivativeUrlMemoryStore($store, publicUrls: false)]);
+
+        Assert::same(
+            Srcset::for($this->derivatives(null, $presets, stores: $stores), $presets, Fixtures::file()),
+            'https://signed.example.test/wide-v1.webp?expires=1767229200 800w',
         );
     }
 

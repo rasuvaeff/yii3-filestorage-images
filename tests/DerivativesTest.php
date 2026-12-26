@@ -8,6 +8,7 @@ use DateInterval;
 use Psr\SimpleCache\CacheInterface;
 use Rasuvaeff\Understudy\Arg;
 use Rasuvaeff\Understudy\Understudy;
+use Rasuvaeff\Yii3Filestorage\Exception\SizeLimitExceededException;
 use Rasuvaeff\Yii3Filestorage\Exception\UploadSizeException;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Policy\DeliveryPolicyRegistry;
@@ -516,19 +517,21 @@ final class DerivativesTest
      * source as a skip, and that must not turn into a failure on replay.
      */
     #[DataProvider('rememberedFailureProvider')]
-    public function aRememberedFailureKeepsItsKind(\Throwable $failure, string $replayed): void
+    public function aRememberedFailureKeepsItsKind(\Throwable $failure, string $reported): void
     {
         $file = Fixtures::file();
         $this->store->setObject($file->relativePath, 'original bytes');
         $this->processor = Doubles::failingProcessor($failure);
         $derivatives = $this->derivatives(failures: new MemorySimpleCache());
 
-        foreach ([$failure::class, $replayed] as $attempt => $expected) {
+        // The fresh failure and its replay are one class to the caller.
+        foreach (['fresh', 'replayed'] as $attempt) {
             try {
                 $derivatives->ensure($file, 'thumb');
-                Assert::fail("attempt {$attempt} must fail");
+                Assert::fail("the {$attempt} attempt must fail");
             } catch (\Throwable $e) {
-                Assert::same($e::class, $expected, "attempt {$attempt}");
+                Assert::same($e::class, $reported, $attempt);
+                Assert::string($e->getMessage())->contains($failure->getMessage());
             }
         }
         verify(fn() => $this->processor->process(Arg::any(), Arg::any(), Arg::any()), times: 1);
@@ -541,13 +544,78 @@ final class DerivativesTest
     {
         yield 'a guard refusal' => [new UnsupportedSourceException('over the cap'), UnsupportedSourceException::class];
         yield 'a decode failure' => [new ProcessingFailedException('broken'), ProcessingFailedException::class];
-        // The store's own class cannot be rebuilt from a cache entry; the
-        // replay is the package's generation failure (still a 404 in -web,
-        // still "failed" in warm).
+        // The store's own class is core's, and cannot be rebuilt from a cache
+        // entry: fresh or replayed it is the package's generation failure
+        // (a 404 in -web, "failed" in warm).
         yield 'output over the preset cap' => [
             new UploadSizeException('rendition over 10 bytes'),
             DerivativeGenerationException::class,
         ];
+    }
+
+    /**
+     * Review 1.0 #12, the remainder. A rendition over its preset's `maxBytes`
+     * left `ensure()` as the store's `SizeLimitExceededException` — a class
+     * neither its `@throws` nor `Srcset::for()` knew, so the page rendering
+     * the image got it. It is the package's generation failure, the store's
+     * exception kept as the cause.
+     */
+    public function aRenditionOverThePresetCapIsAGenerationFailure(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+        // The double renders "processed:thumb-v1": 18 bytes against a cap of 17.
+        $derivatives = $this->derivatives(presets: new PresetRegistry([
+            new Preset(name: 'thumb', format: Format::Webp, width: 100, maxBytes: 17),
+        ]));
+
+        try {
+            $derivatives->ensure($file, 'thumb');
+            Assert::fail('a rendition over the cap must fail');
+        } catch (DerivativeGenerationException $e) {
+            Assert::same($e->getMessage(), 'Derivative exceeds 17 bytes');
+            Assert::instanceOf($e->getPrevious(), SizeLimitExceededException::class);
+        }
+        Assert::false($derivatives->exists($file, 'thumb'));
+        verify(fn() => $this->mutex->release(), times: 1);
+    }
+
+    /** One byte fewer fits: the cap is the store's, compared as the store compares it. */
+    public function aRenditionExactlyAtThePresetCapIsStored(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+        $derivatives = $this->derivatives(presets: new PresetRegistry([
+            new Preset(name: 'thumb', format: Format::Webp, width: 100, maxBytes: 18),
+        ]));
+
+        Assert::true($derivatives->ensure($file, 'thumb'));
+    }
+
+    /**
+     * On a store with URLs `urlFor()` generates first, so the same failure
+     * leaves it as the class its `@throws` names — and a remembered one reads
+     * the same, without a second generation.
+     */
+    public function aStoreUrlForARenditionOverTheCapIsAGenerationFailure(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+        $derivatives = $this->derivatives(
+            stores: new StoreRegistry([new DerivativeUrlMemoryStore($this->store)]),
+            failures: new MemorySimpleCache(),
+            presets: new PresetRegistry([new Preset(name: 'thumb', format: Format::Webp, width: 100, maxBytes: 17)]),
+        );
+
+        foreach (['fresh', 'remembered'] as $attempt) {
+            try {
+                $derivatives->urlFor($file, 'thumb');
+                Assert::fail("the {$attempt} attempt must fail");
+            } catch (DerivativeGenerationException $e) {
+                Assert::string($e->getMessage())->contains('Derivative exceeds 17 bytes');
+            }
+        }
+        verify(fn() => $this->processor->process(Arg::any(), Arg::any(), Arg::any()), times: 1);
     }
 
     /**
@@ -907,10 +975,11 @@ final class DerivativesTest
         ?ProxyUrlGeneratorInterface $proxyUrls = null,
         ?CacheInterface $failures = null,
         DateInterval $failureTtl = new DateInterval('PT5M'),
+        ?PresetRegistry $presets = null,
     ): Derivatives {
         return new Derivatives(
             stores: $stores ?? new StoreRegistry([$this->store]),
-            presets: new PresetRegistry([new Preset(name: 'thumb', format: Format::Webp, width: 100)]),
+            presets: $presets ?? new PresetRegistry([new Preset(name: 'thumb', format: Format::Webp, width: 100)]),
             processor: $processor ?? $this->processor,
             mutexes: $this->mutexes,
             deliveryPolicies: $deliveryPolicies ?? new DeliveryPolicyRegistry(),
