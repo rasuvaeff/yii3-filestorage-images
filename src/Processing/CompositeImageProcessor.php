@@ -38,11 +38,15 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
      *
      * @param int<0, max> $maxSourceBytes Zero means no cap.
      * @param int<0, max> $maxSourcePixels Zero means no cap.
+     * @param int<0, max> $maxImagickMemoryBytes The Imagick processors'
+     *        `maxMemoryBytes`; GD allocates inside PHP's `memory_limit` and
+     *        takes no budget. Zero means none.
      */
     public static function fromAvailable(
         StreamFactoryInterface $streams,
         int $maxSourceBytes = 67_108_864,
         int $maxSourcePixels = 40_000_000,
+        int $maxImagickMemoryBytes = 805_306_368,
     ): self {
         $processors = [];
         if (\extension_loaded('imagick')) {
@@ -50,6 +54,7 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
                 streams: $streams,
                 maxSourceBytes: $maxSourceBytes,
                 maxSourcePixels: $maxSourcePixels,
+                maxMemoryBytes: $maxImagickMemoryBytes,
             );
         }
         if (\extension_loaded('gd')) {
@@ -68,6 +73,7 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
                 streams: $streams,
                 maxSourceBytes: $maxSourceBytes,
                 maxSourcePixels: $maxSourcePixels,
+                maxMemoryBytes: $maxImagickMemoryBytes,
             );
         }
 

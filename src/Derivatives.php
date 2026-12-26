@@ -169,7 +169,8 @@ final readonly class Derivatives implements DerivativeResolverInterface
      * @throws DerivativeGenerationException When the store cannot hold
      *         derivatives, the original's bytes are gone, the lock could not be
      *         acquired and nobody else generated the object either, or the
-     *         output was over the preset's cap (remembered).
+     *         output was over the preset's cap (remembered; the store's
+     *         `SizeLimitExceededException` is its `getPrevious()`).
      */
     public function ensure(File $file, string $presetName, ?int $lockTimeoutSeconds = null): bool
     {
@@ -219,7 +220,17 @@ final readonly class Derivatives implements DerivativeResolverInterface
             try {
                 $processed = $this->processor->process($source, $sourceMediaType, $preset);
                 $store->writeDerivative($file, $descriptor, $processed->stream, $preset->maxBytes);
-            } catch (UnsupportedSourceException|ProcessingFailedException|SizeLimitExceededException $failure) {
+            } catch (UnsupportedSourceException|ProcessingFailedException $failure) {
+                $this->remember($failureKey, $failure);
+
+                throw $failure;
+            } catch (SizeLimitExceededException $overCap) {
+                // The store's own class for "over `maxBytes`" is core's, not
+                // one this method declares: `Srcset::for()` and every caller
+                // going by `@throws` let it through, and the page that renders
+                // the image got it (review 1.0 #12). Reported as what a
+                // remembered one already replays as.
+                $failure = new DerivativeGenerationException($overCap->getMessage(), previous: $overCap);
                 $this->remember($failureKey, $failure);
 
                 throw $failure;
@@ -403,7 +414,7 @@ final readonly class Derivatives implements DerivativeResolverInterface
 
     private function remember(
         string $key,
-        UnsupportedSourceException|ProcessingFailedException|SizeLimitExceededException $failure,
+        UnsupportedSourceException|ProcessingFailedException|DerivativeGenerationException $failure,
     ): void {
         if (!$this->failures instanceof CacheInterface
             || ($failure instanceof ProcessingFailedException && $failure->isTransient())

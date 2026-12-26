@@ -10,6 +10,7 @@ use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
 use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 use Rasuvaeff\Yii3FilestorageImages\Processing\PdfPreviewProcessor;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickLimits;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickPolicy;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Pdf;
 use Testo\Assert;
@@ -410,6 +411,82 @@ final class PdfPreviewProcessorTest
             'application/pdf',
             new Preset(name: 'x', format: Format::Webp, width: 100),
         );
+    }
+
+    /**
+     * Review 1.0, observation B1: a 449-byte PDF with a 6000-point page,
+     * inside the pixel cap, took 1.2 GB of ImageMagick's own memory. The
+     * rendered page is under the same budget as a raster source: over it, it
+     * is refused as a source over a guard.
+     */
+    public function aPageOverTheMemoryBudgetIsRefused(): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        if (getenv('SKIP_PDF_RENDERS')) {
+            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        }
+
+        $thrown = ImagickLimits::with(
+            [\Imagick::RESOURCETYPE_DISK => 0],
+            function (): ?\Throwable {
+                try {
+                    (new PdfPreviewProcessor(new Psr17Factory(), maxMemoryBytes: 4096))->process(
+                        $this->stream(Pdf::page(200, 100)),
+                        'application/pdf',
+                        new Preset(name: 'pdf-thumb', format: Format::Webp, width: 100),
+                    );
+                } catch (\Throwable $e) {
+                    return $e;
+                }
+
+                return null;
+            },
+        );
+
+        Assert::instanceOf($thrown, UnsupportedSourceException::class);
+        Assert::string($thrown->getMessage())->contains('than the 4096-byte budget');
+    }
+
+    /**
+     * The budget is process-wide ImageMagick state: put back after a render
+     * and after a refusal.
+     */
+    #[DataProvider('memoryBudgetProvider')]
+    public function theMemoryBudgetIsPutBack(int $budget): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        if (getenv('SKIP_PDF_RENDERS')) {
+            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        }
+
+        $types = [\Imagick::RESOURCETYPE_MEMORY, \Imagick::RESOURCETYPE_DISK];
+        $before = array_map(\Imagick::getResourceLimit(...), $types);
+
+        try {
+            (new PdfPreviewProcessor(new Psr17Factory(), maxMemoryBytes: $budget))->process(
+                $this->stream(Pdf::page(200, 100)),
+                'application/pdf',
+                new Preset(name: 'pdf-thumb', format: Format::Webp, width: 100),
+            );
+        } catch (UnsupportedSourceException) {
+        }
+
+        Assert::same(array_map(\Imagick::getResourceLimit(...), $types), $before);
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function memoryBudgetProvider(): iterable
+    {
+        yield 'a budget the page fits' => [67_108_864];
+        yield 'a budget the page is over' => [4096];
     }
 
     private function processor(): PdfPreviewProcessor

@@ -87,10 +87,26 @@ does. Run `make test-images` whenever a processor changes.
   skipped as IM/libgd skip them; the ping's frame branch is now unreachable for
   GIF (kept as defence in depth). GD sizes from `imagesx()/imagesy()`. Resource
   limits are process-wide: only lowered, only around the read, restored in
-  `finally`; AREA/MEMORY are not used — past them IM 7 spills to disk instead
-  of refusing. LISTLENGTH must be 2, not 1 (IM refuses a list reaching it).
+  `finally`; AREA is not used, and MEMORY alone refuses nothing — past it
+  IM spills to disk (see the memory budget below). LISTLENGTH must be 2, not 1
+  (IM refuses a list reaching it).
   The narrowing is skipped under ZTS (`PHP_ZTS`): the limits are shared by
   every thread (review 1.0 pass 2, N9).
+- **The memory budget is two limits, held to the encode.**
+  `Processing\ImagickMemoryBudget` (`maxMemoryBytes` on both Imagick
+  processors, params `maxImagickMemoryBytes`, default 768 MiB) lowers MEMORY
+  to the budget and DISK to 0 *when DISK is unbounded*; a finite DISK
+  (`policy.xml` on Debian/Ubuntu) is kept, so those installations spill as
+  before. Never narrow it to the read: the peak is the crop/rotation, exactly
+  two copies of the frame (`theBudgetCoversTheCropsSecondCopy`). Measured on
+  IM 7.1.2 Q16-HDRI: 12–20 bytes per pixel per copy; a 5 KB PNG of 6300x6300
+  took 1.24 GB and exit 137 in a 1 GiB container, with the budget — a refusal
+  at 645 MB. The verdict is `CacheError` (445) while the budget lowered
+  something → `UnsupportedSourceException` (remembered). IM 6 reports a
+  read-time refusal of a palette image or a GIF as code 1 / 400: that stays a
+  transient failure — so the budget tests use a truecolor source. Skipped
+  under ZTS like the read narrowing. Do not lower the default
+  `maxSourcePixels` to "match" the budget without the owner's decision.
 - **ImageMagick's WebP coder ignores `[0]`** and decodes every frame
   (measured, pass 2 N2). An animated WebP is cut down to its first `ANMF`
   frame by `Processing\WebpFirstFrame` (container walk, no decoding) and
@@ -110,7 +126,10 @@ does. Run `make test-images` whenever a processor changes.
   on IM 6.9 and 7) plus `assertWithin()` after the read. Never drop either.
 - **Failure cache.** Only `UnsupportedSourceException`, a non-transient
   `ProcessingFailedException` and core's `SizeLimitExceededException` from
-  `process()`/`writeDerivative()` are remembered — never a missing original, a
+  `process()`/`writeDerivative()` are remembered — the last one wrapped into
+  `DerivativeGenerationException` (core's as `previous`) before it leaves
+  `ensure()`, so a fresh and a replayed one are the same class and
+  `Srcset::for()` skips the preset — never a missing original, a
   `StoreException` or `ProcessingFailedException::transient()` (stalled
   stream, spool, GD allocation/encode, ImageMagick codes other than
   CorruptImage/Coder/Delegate 325/350/415/425/450 — `ImagickFailure`; 415 is

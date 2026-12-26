@@ -11,6 +11,7 @@ use Rasuvaeff\Yii3FilestorageImages\Fit;
 use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 use Rasuvaeff\Yii3FilestorageImages\Processing\ImagickImageProcessor;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickLimits;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickPolicy;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Png;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Webp;
@@ -765,6 +766,178 @@ final class ImagickImageProcessorTest
         Assert::same($after, $before);
     }
 
+    /**
+     * Review 1.0, observation B1. ImageMagick keeps its pixels outside PHP's
+     * `memory_limit`; a few kilobytes of PNG inside the pixel cap took 1.2 GB
+     * and got the worker killed. A source that needs more than the budget is
+     * refused — as a source over a guard, before its pixels are allocated —
+     * and nothing spills to disk.
+     */
+    public function aSourceOverTheMemoryBudgetIsRefusedNotSpilled(): void
+    {
+        $this->requireExtension();
+        if (!ImagickLimits::diskIsUnbounded()) {
+            throw new SkipTest('this ImageMagick bounds its disk cache itself (policy.xml)');
+        }
+
+        Expect::exception(UnsupportedSourceException::class)->withMessageContaining('than the 4096-byte budget');
+
+        (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: 4096))->process(
+            $this->truecolorPngSource(40, 20),
+            'image/png',
+            new Preset(name: 'thumb', format: Format::Png, width: 10),
+        );
+    }
+
+    /**
+     * The same verdict where the installation bounds the disk itself and the
+     * cache does not fit there either.
+     */
+    public function aSourceOverTheBudgetAndTheInstallationsDiskLimitIsRefused(): void
+    {
+        $this->requireExtension();
+
+        $thrown = ImagickLimits::with(
+            [\Imagick::RESOURCETYPE_DISK => 0],
+            function (): ?\Throwable {
+                try {
+                    (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: 4096))->process(
+                        $this->truecolorPngSource(40, 20),
+                        'image/png',
+                        new Preset(name: 'thumb', format: Format::Png, width: 10),
+                    );
+                } catch (\Throwable $e) {
+                    return $e;
+                }
+
+                return null;
+            },
+        );
+
+        Assert::instanceOf($thrown, UnsupportedSourceException::class);
+        Assert::string($thrown->getMessage())->contains('than the 4096-byte budget');
+    }
+
+    /**
+     * A disk limit the installation set stays: past the budget the cache
+     * spills there, as it did before the budget existed (Debian and Ubuntu
+     * ship `policy.xml` with 256 MiB of memory and 1 GiB of disk).
+     */
+    public function aSourceOverTheBudgetSpillsToADiskTheInstallationBounds(): void
+    {
+        $this->requireExtension();
+
+        $processed = ImagickLimits::with(
+            [\Imagick::RESOURCETYPE_DISK => 67_108_864],
+            fn() => (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: 4096))->process(
+                $this->truecolorPngSource(40, 20),
+                'image/png',
+                new Preset(name: 'thumb', format: Format::Png, width: 10),
+            ),
+        );
+
+        Assert::same([$processed->width, $processed->height], [10, 5]);
+    }
+
+    /** Zero is no budget: the source ImageMagick's own limits allow is processed. */
+    public function aZeroMemoryBudgetRefusesNothing(): void
+    {
+        $this->requireExtension();
+
+        $processed = (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: 0))->process(
+            $this->truecolorPngSource(40, 20),
+            'image/png',
+            new Preset(name: 'thumb', format: Format::Png, width: 10),
+        );
+
+        Assert::same([$processed->width, $processed->height], [10, 5]);
+    }
+
+    /**
+     * The budget is process-wide ImageMagick state like the decoder limits:
+     * held from the read to the encode and put back — after a rendition and
+     * after a refusal.
+     */
+    #[DataProvider('memoryBudgetProvider')]
+    public function theMemoryBudgetIsPutBack(int $budget): void
+    {
+        $this->requireExtension();
+
+        $types = [\Imagick::RESOURCETYPE_MEMORY, \Imagick::RESOURCETYPE_DISK];
+        $before = array_map(\Imagick::getResourceLimit(...), $types);
+
+        try {
+            (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: $budget))->process(
+                $this->truecolorPngSource(40, 20),
+                'image/png',
+                new Preset(name: 'thumb', format: Format::Png, width: 10),
+            );
+        } catch (UnsupportedSourceException) {
+        }
+
+        Assert::same(array_map(\Imagick::getResourceLimit(...), $types), $before);
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function memoryBudgetProvider(): iterable
+    {
+        yield 'a budget the source fits' => [67_108_864];
+        yield 'a budget the source is over' => [4096];
+    }
+
+    /**
+     * The peak is not the read: the crop keeps a second copy of the frame
+     * while it runs (measured: exactly twice the frame). A budget the decoded
+     * frame fits one and a half times is therefore still refused — the limit
+     * is held to the encode, not put back after the read like the decoder
+     * limits — and one that holds two copies and the small rendition passes.
+     */
+    public function theBudgetCoversTheCropsSecondCopy(): void
+    {
+        $this->requireExtension();
+
+        $png = (string) $this->truecolorPngSource(400, 300);
+        $frame = $this->frameMemory($png);
+
+        $outcome = fn(int $budget): string => ImagickLimits::with(
+            [\Imagick::RESOURCETYPE_DISK => 0],
+            static function () use ($png, $budget): string {
+                try {
+                    (new ImagickImageProcessor(new Psr17Factory(), maxMemoryBytes: $budget))->process(
+                        (new Psr17Factory())->createStream($png),
+                        'image/png',
+                        new Preset(name: 'thumb', format: Format::Png, width: 40),
+                    );
+                } catch (UnsupportedSourceException $e) {
+                    return $e->getMessage();
+                }
+
+                return 'processed';
+            },
+        );
+
+        Assert::true($frame > 0);
+        Assert::string($outcome(intdiv($frame * 3, 2)))->contains('pixel memory');
+        Assert::same($outcome($frame * 3), 'processed');
+    }
+
+    /**
+     * The pixel memory ImageMagick holds for the decoded frame, by its own
+     * accounting — 8 bytes a pixel on a Q16 build, 12 to 20 on Q16-HDRI.
+     */
+    private function frameMemory(string $png): int
+    {
+        $held = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY);
+        $image = new \Imagick();
+        $image->readImageBlob($png);
+        $frame = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY) - $held;
+        $image->clear();
+
+        return $frame;
+    }
+
     private function requireWebp(): void
     {
         if (\Imagick::queryFormats('WEBP') === []) {
@@ -883,6 +1056,20 @@ final class ImagickImageProcessorTest
         $draw->setFillColor(new \ImagickPixel('rgb(255,255,0)'));
         $draw->rectangle(3 * $band, 0, $width - 1, $height - 1);
         $image->drawImage($draw);
+
+        return (new Psr17Factory())->createStream($image->getImageBlob());
+    }
+
+    /**
+     * A gradient, so the PNG is truecolor: ImageMagick 6 reports a pixel
+     * cache refused while reading a *palette* image without the cache error
+     * code, and the budget tests would then depend on the ImageMagick major.
+     */
+    private function truecolorPngSource(int $width, int $height): \Psr\Http\Message\StreamInterface
+    {
+        $image = new \Imagick();
+        $image->newPseudoImage($width, $height, 'gradient:red-blue');
+        $image->setImageFormat('PNG');
 
         return (new Psr17Factory())->createStream($image->getImageBlob());
     }

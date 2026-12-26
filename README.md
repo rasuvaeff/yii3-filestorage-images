@@ -204,7 +204,9 @@ Failure vocabulary: `UnknownPresetException` (not in the whitelist — map it to
 combination — a PDF in a raster pipeline, a source over a guard),
 `ProcessingFailedException` (the bytes do not decode),
 `DerivativeGenerationException` (store lacks the capability, original bytes
-missing, lock timeout, output over the preset's `maxBytes` once remembered).
+missing, lock timeout, output over the preset's `maxBytes` — the store's
+`SizeLimitExceededException` is its `getPrevious()`; fresh and remembered it
+is the same class, so `Srcset::for()` leaves that preset out).
 A file whose path does not fit its store's layout (a
 `FlatSiblingLayout` store holding `photo-1.jpg`) surfaces core's
 `InvalidArgumentException` from the layout (or a `StoreException` from the
@@ -333,6 +335,61 @@ narrowing is skipped, rather than let one thread's read refuse another's; the
 first-frame selection and the ping guards still apply. Animated AVIF
 sequences are untested.
 
+### Memory
+
+The pixel cap counts pixels; a worker runs out of bytes. GD holds 4 bytes per
+pixel inside PHP's `memory_limit`. ImageMagick holds its pixels *outside* it —
+8 to 20 bytes each, by build and by image — and a crop or an EXIF rotation
+keeps a second copy of the frame while it runs. Measured on 6300×6300 sources
+(39.7 MP, inside the default pixel cap), x86-64, one `contain` rendition:
+
+| Driver | Decoded frame, per MP | Peak, per MP | Peak at 39.7 MP |
+|---|---|---|---|
+| GD (bundled libgd) | 4 MB (truecolor), 1 MB (palette) | 2.7–5 MB | 108 MB (palette PNG) – 197 MB (JPEG), counted by `memory_limit` |
+| Imagick, ImageMagick 7.1 Q16-HDRI (Alpine, Homebrew, upstream builds) | 12 MB (JPEG, RGB), 16 MB (alpha or palette), 20 MB (palette with transparency) | 23–39 MB | 0.94 GB (JPEG), 1.24 GB (palette PNG, PDF page), 1.53 GB (palette PNG with transparency) |
+| Imagick, ImageMagick 6.9 Q16 (Debian, Ubuntu) | 8 MB, 10 MB (palette) | 16–20 MB | 0.6–0.8 GB |
+
+The file size says nothing: the palette PNG is 5 KB, and a 449-byte PDF with
+a 6000-point page costs the same 1.2 GB. Under GD a source past
+`memory_limit` is a PHP fatal error for that request (with the default
+128 MB: a JPEG of about 25 MP and up). Under Imagick nothing in PHP stops it:
+in a 1 GiB container both files got the worker killed (exit 137), and a
+killed worker remembers no failure — the next request does it again.
+
+`maxImagickMemoryBytes` (params; `maxMemoryBytes` on `ImagickImageProcessor`
+and `PdfPreviewProcessor`), default **768 MiB**, bounds it. While a source is
+processed ImageMagick's `memory` limit is lowered to the budget and its `disk`
+limit — when nothing bounds it — to zero, both put back afterwards. The memory
+limit alone refuses nothing: past it ImageMagick moves the pixel cache to a
+temporary file (measured: the same peak as page cache, plus 600 MB written).
+A source over the budget is an `UnsupportedSourceException` before its pixels
+are allocated — remembered like any guard refusal, a skip for
+`filestorage:warm`. The same two files in the same 1 GiB container: refused
+in 0.6 s at a 645 MB peak (PNG) and in 2 s at 475 MB (PDF — ghostscript runs
+first); a 24 MP JPEG is processed at 580 MB.
+
+What follows from it:
+
+- The worker needs the budget **on top of** PHP's `memory_limit`: 768 MiB
+  fits a 1 GiB worker. Processing several sources at once in one container
+  (FPM children) multiplies it.
+- On a Q16-HDRI build 768 MiB admits a JPEG up to about 33 MP, a PNG with
+  alpha or a palette up to 25 MP, a palette PNG with transparency up to
+  20 MP. Sources between that and `maxSourcePixels` are refused; raise the
+  budget (and the worker) for them, or lower `maxSourcePixels` to what the
+  worker can hold. On a Q16 build it admits everything up to the 40 MP cap.
+- A `disk` limit the installation set itself is kept: Debian and Ubuntu ship
+  `policy.xml` with 256 MiB–1 GiB of memory and 1–2 GiB of disk, and there a
+  large source spills to a temporary file as it did before (slow, bounded by
+  that policy). Only an *unbounded* disk is closed.
+- `0` turns the budget off: ImageMagick's own limits decide, as before the budget existed.
+- Under a threaded (ZTS) runtime the budget is not applied — the limits are
+  shared by every thread; bound ImageMagick with `policy.xml` there.
+- ImageMagick 6 reports some refusals at read time (a palette image, a GIF)
+  without the cache error code: those surface as a transient
+  `ProcessingFailedException`, not remembered.
+- GD takes no budget: its ceiling is `memory_limit`.
+
 ## Security
 
 - Preset names are validated (`[a-z0-9][a-z0-9_-]{0,47}`) and become filenames
@@ -343,6 +400,10 @@ sequences are untested.
   (`maxSourcePixels`, default 40 MP — a GIF frame must fit its logical
   screen; per frame and canvas under Imagick, only frame 0 is decoded) and on the byte stream while reading
   (`maxSourceBytes`, default 64 MiB).
+- Pixels are not bytes: under Imagick a source inside the pixel cap can take
+  over a gigabyte outside `memory_limit`. `maxImagickMemoryBytes` (default
+  768 MiB) refuses it instead of letting the worker be killed — size the
+  worker for the budget plus `memory_limit`, see [Memory](#memory).
 - PDF previews run ghostscript on untrusted input. Keep it current, keep
   ImageMagick's `-dSAFER` delegate, and forbid the PDF coder in `policy.xml`
   if you do not need previews — the processor then reports it as unsupported.
