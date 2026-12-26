@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.10.1 — 2026-12-26
 
 - **Changed (memory):** the Imagick processors no longer crop a frame to itself. ImageMagick's crop always copies, also when the window is the whole frame — `contain`, and `cover` into a box of the frame's own proportions — and that copy was the pipeline's peak. It is left out (`Processing\ImagickCrop`, `@internal`); the rendition is pixel for pixel what it was (pinned against a copy of the cropping pipeline for JPEG, PNG with alpha, palette PNG, GIF frames, EXIF orientations 2–8 and PDF previews). Measured on ImageMagick 7.1 Q16-HDRI at 39.7 MP: JPEG 941 → 502 MB, palette PNG and GIF 1239 → 647 MB, PNG with alpha 1240 → 1088 MB, PDF page 1219 → 1071 MB; a 24 MP JPEG 581 → 315 MB. Under the default 768 MiB budget the largest source that passes is now 65 MP for a JPEG or a PNG without alpha (was 33), 48 MP for a palette PNG or GIF (25), 28 MP for a PNG with alpha or a PDF page (25), 22 MP for a palette PNG with transparency (20). Unchanged, because the frame really is copied there: a JPEG turned or mirrored by its EXIF orientation (33 MP), a `cover` that trims, and a GIF frame placed off its logical screen's origin, which ImageMagick trims by its offset and which is therefore still cropped as before. `maxSourcePixels` and `maxImagickMemoryBytes` keep their defaults.
 
