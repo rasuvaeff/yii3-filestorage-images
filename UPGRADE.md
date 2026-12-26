@@ -1,5 +1,9 @@
 # Upgrading
 
+## 0.11 → 1.0
+
+Nothing to change; preset versions stay. Requires `rasuvaeff/yii3-filestorage` `^1.0`; raise the family together.
+
 ## 0.10 → 0.11
 
 The last release with breaking changes before 1.0. It requires

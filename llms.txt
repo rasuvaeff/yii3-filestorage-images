@@ -15,7 +15,7 @@ The file's store must implement the core
 `Rasuvaeff\Yii3Filestorage\Store\DerivativeAwareStoreInterface`: core's
 `FileSystemStore`/`PublicFileSystemStore` do; `FlysystemStore` (`-flysystem`,
 S3) does NOT — every rendition there is `DerivativeGenerationException`
-(404 in `-web`). Requires `rasuvaeff/yii3-filestorage` ^0.11. Optional: bind a
+(404 in `-web`). Requires `rasuvaeff/yii3-filestorage` ^1.0. Optional: bind a
 PSR-16 `Psr\SimpleCache\CacheInterface` to remember failed generations.
 A processor extension is needed at runtime: ext-gd and/or ext-imagick.
 
@@ -39,7 +39,7 @@ decorator over the result; a wrapped facade without the capability is an
   served.
 - A derivative is a sibling object, not a metadata row, placed by the store's
   layout (`StoreInterface::layout()->derivativePath(StoredObjectId, DerivativeDescriptor)`,
-  core ^0.11): `DirectoryLayout` (default) → `<key>/original.jpg` +
+  core ^1.0): `DirectoryLayout` (default) → `<key>/original.jpg` +
   `<key>/thumb-v1.webp`; `FlatSiblingLayout` → `blobs/ab/cd/<sha>.jpg` +
   `blobs/ab/cd/<sha>-thumb-v1.webp`. Deleting a file deletes what the layout
   names, derivatives included. This package never builds a path itself.
