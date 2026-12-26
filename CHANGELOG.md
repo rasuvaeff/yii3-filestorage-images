@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.10.2 — 2026-12-26
 
 - **Fixed (docs and the note `filestorage:warm` prints):** both said that renditions of an older preset version become orphans for `filestorage:gc --orphans` to collect. They do not: a rendition of any version belongs to the live file it lies beside and goes with it, so a version bump leaves one object per file. The behaviour is unchanged and now has a test against core's `gc`. `Preset`'s docblock says which URLs keep serving the old rendition (direct and presigned ones) and which serve the new one (signed proxy URLs).
 
