@@ -20,8 +20,11 @@ use Rasuvaeff\Yii3FilestorageImages\Exception\InvalidPresetException;
  * preset's processing settings under the same name would silently keep serving
  * stale objects generated with the old settings, because a derivative that
  * exists is never regenerated. Bumping `version` changes the object name
- * instead — old renditions stay valid for old URLs until their file is
- * removed, new requests generate the new recipe.
+ * instead: new requests generate the new recipe, and the old object stays
+ * until its file is removed — `filestorage:gc --orphans` does not collect it,
+ * because it belongs to a live file. A direct public or presigned URL names
+ * the object and keeps serving the old rendition; a signed proxy URL names the
+ * preset and serves the new one.
  *
  * @api
  */

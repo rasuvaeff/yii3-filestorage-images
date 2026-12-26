@@ -7,9 +7,12 @@ namespace Rasuvaeff\Yii3FilestorageImages\Tests\Command;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Rasuvaeff\Understudy\Arg;
 use Rasuvaeff\Understudy\Understudy;
+use Rasuvaeff\Yii3Filestorage\Command\GcCommand;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Policy\DeliveryPolicyRegistry;
+use Rasuvaeff\Yii3Filestorage\Store\FileSystem\FileSystemStore;
 use Rasuvaeff\Yii3Filestorage\Store\StoreRegistry;
+use Rasuvaeff\Yii3Filestorage\Test\MemoryRepository;
 use Rasuvaeff\Yii3FilestorageImages\Command\WarmCommand;
 use Rasuvaeff\Yii3FilestorageImages\Derivatives;
 use Rasuvaeff\Yii3FilestorageImages\Format;
@@ -25,6 +28,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Testo\Assert;
 use Testo\Codecov\Covers;
 use Testo\Test;
+use Yiisoft\Files\FileHelper;
 use Yiisoft\Test\Support\Clock\StaticClock;
 
 use function Rasuvaeff\Understudy\verify;
@@ -51,8 +55,8 @@ final class WarmCommandTest
 
     /**
      * A preset above version 1 has older physical objects behind it: the run
-     * says so, because they are orphans the operator must clean separately —
-     * warming deliberately does not delete anything.
+     * says so, because nothing collects them while the file lives — warming
+     * deliberately does not delete anything.
      */
     public function aVersionedPresetIsFlaggedWithItsVersion(): void
     {
@@ -64,12 +68,49 @@ final class WarmCommandTest
         Assert::same($tester->execute([]), 0);
         $display = $this->display($tester);
         Assert::string($display)->contains('thumb (v2)');
-        Assert::string($display)->contains('filestorage:gc --orphans is the cleaner');
+        Assert::string($display)->contains('stay in the store until their file is removed');
+        Assert::string($display)->contains('filestorage:gc --orphans does not collect them');
 
         // Version 1 — the only one — is not flagged: there is nothing older.
         $fresh = $this->tester($this->storeWith('file-1'), files: [Fixtures::file(id: 'file-1')]);
         $fresh->execute([]);
-        Assert::false(str_contains($this->display($fresh), 'gc --orphans is the cleaner'));
+        Assert::false(str_contains($this->display($fresh), 'Presets above version 1'));
+    }
+
+    /**
+     * The claim itself, against core's `gc`: the README used to send the
+     * operator to `gc --orphans` for superseded renditions. A rendition of any
+     * version belongs to the file it lies beside — it goes with the file.
+     */
+    public function gcKeepsASupersededRenditionWhileItsFileLives(): void
+    {
+        $base = sys_get_temp_dir() . '/superseded-' . bin2hex(random_bytes(6));
+        $factory = new Psr17Factory();
+        $store = new FileSystemStore('memory', $base . '/root', $factory, quarantinePath: $base . '/quarantine');
+        $repository = new MemoryRepository();
+        $file = Fixtures::file(id: 'file-1');
+        $directory = $base . '/root/' . $file->directory();
+
+        try {
+            $repository->save($file);
+            FileHelper::ensureDirectory($directory);
+            foreach ([basename($file->relativePath), 'thumb-v1.webp', 'thumb-v2.webp'] as $name) {
+                file_put_contents($directory . '/' . $name, 'bytes');
+                touch($directory . '/' . $name, Fixtures::now()->getTimestamp() - 86_400);
+            }
+            $gc = new CommandTester(new GcCommand(new StoreRegistry([$store]), $repository, new StaticClock(Fixtures::now())));
+
+            Assert::same($gc->execute(['--orphans' => true, '--apply' => true]), 0);
+            Assert::true(is_file($directory . '/thumb-v1.webp'), 'the superseded rendition belongs to a live file');
+
+            $repository->delete($file->id);
+
+            Assert::same($gc->execute(['--orphans' => true, '--apply' => true]), 0);
+            Assert::false(is_file($directory . '/thumb-v1.webp'), 'and goes with it');
+            Assert::false(is_file($directory . '/thumb-v2.webp'));
+        } finally {
+            FileHelper::removeDirectory($base);
+        }
     }
 
     public function warmingTwiceGeneratesNothingNew(): void

@@ -189,8 +189,12 @@ otherwise; two candidates with one width keep the first. Height-only presets
 have no descriptor and are skipped, a preset that cannot be produced for the
 file is left out, and the answer is null when nothing yields a URL, because an
 `srcset` with nothing in it is no attribute at all. `filestorage:warm` now ends with a note for every preset
-above version 1: older renditions remain valid and become orphans —
-`filestorage:gc --orphans` is the cleaner.
+above version 1: renditions of the older versions stay in the store until their
+file is removed. `filestorage:gc --orphans` does not collect them — a rendition
+of any version belongs to the live file it lies beside — so count one object
+per file for every version bump. A direct public or presigned URL names the
+object and keeps serving the old rendition; a signed proxy URL names the preset
+and serves the new one.
 
 The facade implements core's `DerivativeResolverInterface` — that contract is
 what `yii3-filestorage-web`'s download action consumes to serve variant
