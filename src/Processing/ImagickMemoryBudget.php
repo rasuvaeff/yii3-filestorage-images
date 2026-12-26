@@ -13,8 +13,9 @@ use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
  *
  * The pixel guard counts pixels; what a worker runs out of is bytes, and
  * ImageMagick keeps them outside PHP's `memory_limit`: a Q16-HDRI build holds
- * 12 to 20 bytes per pixel and a crop or a rotation holds two copies at once —
- * a 5 KB PNG of 6300x6300, inside the default 40 MP cap, took 1.2 GB and got a
+ * 12 to 20 bytes per pixel and whatever copies the frame — a rotation, a crop
+ * to a smaller window, a late alpha channel — holds two copies at once. A
+ * 449-byte PDF whose page fits the default 40 MP cap takes 1.1 GB and gets a
  * 1 GB worker killed (review 1.0, observation B1).
  *
  * ImageMagick's memory limit alone does not refuse anything: past it the pixel

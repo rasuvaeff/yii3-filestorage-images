@@ -70,6 +70,34 @@ final class Pdf
     }
 
     /**
+     * A page with something on it — a red band down the left 30 %, a blue
+     * block in the lower half between 60 % and 70 % of the width, the rest
+     * blank — for the tests that have to tell a page that was trimmed from
+     * one that was squashed: nothing in it is symmetric about the middle.
+     * Only `rg`, `re` and `f`, operators every interpreter has had since
+     * PDF 1.0.
+     *
+     * @return non-empty-string
+     */
+    public static function painted(int $width = 200, int $height = 100): string
+    {
+        $red = intdiv($width * 3, 10);
+        $blueLeft = intdiv($width * 6, 10);
+        $blueWidth = intdiv($width, 10);
+        $low = intdiv($height, 2);
+
+        return self::build([
+            '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+            '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {$width} {$height}]"
+                . ' /Resources << /ProcSet [/PDF] >> /Contents 4 0 R >> endobj',
+            '4 0 obj ' . self::stream(
+                "1 0 0 rg 0 0 {$red} {$height} re f 0 0 1 rg {$blueLeft} 0 {$blueWidth} {$low} re f",
+            ) . ' endobj',
+        ]);
+    }
+
+    /**
      * @return non-empty-string A real two-page PDF: the first page of the
      *         given size, the second one (by default much smaller) — the
      *         preview must come from the first page alone.

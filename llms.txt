@@ -57,18 +57,25 @@ ImageMetadataStorage($s)`.
   WebP: the first `ANMF` frame is cut out of the RIFF container as a still
   before decoding (IM's WebP coder ignores `[0]`); a malformed container is a
   `ProcessingFailedException`.
-- Memory: ImageMagick's pixels live outside PHP's `memory_limit` — measured
-  23–39 MB per megapixel at the peak on a Q16-HDRI build (16–20 on Q16), two
-  copies of the frame during the crop; GD takes ~4.5 MB per megapixel inside
-  `memory_limit`. A 5 KB PNG of 6300x6300 (inside the pixel cap) took 1.24 GB
-  and got a 1 GiB worker killed. `maxImagickMemoryBytes` (default 805'306'368
+- Memory: ImageMagick's pixels live outside PHP's `memory_limit`. Measured
+  peak per megapixel on a Q16-HDRI build, one `contain` rendition: 12 MB for a
+  JPEG or a PNG without alpha, 16 MB palette PNG / GIF, 28 MB PNG with alpha
+  or a PDF page (IM 7 re-allocates the frame with its alpha channel), 36 MB
+  palette PNG with transparency, 24 MB when the EXIF orientation turns or
+  mirrors the frame, 12 MB + the window for a `cover` that trims; 8–10 MB on
+  Q16 (16–20 with a turn or a real crop). A crop whose window is the whole
+  frame (`contain`; `cover` into the frame's own proportions) is not made — it
+  only copied the frame. GD takes ~4.5 MB per megapixel inside `memory_limit`.
+  A 449-byte PDF and a 5 KB transparent PNG (39 MP, inside the pixel cap) take
+  1.07–1.39 GB and get a 1 GiB worker killed. `maxImagickMemoryBytes` (default 805'306'368
   = 768 MiB; `maxMemoryBytes` on the Imagick processors; 0 = off) lowers IM's
   `memory` limit to the budget and an *unbounded* `disk` limit to zero while a
   source is processed (restored after; a disk limit set by `policy.xml` is
   kept; skipped under ZTS): a source over it is `UnsupportedSourceException`
   (remembered), not a spill to disk and not a killed worker. Size the worker
-  as budget + `memory_limit`. On Q16-HDRI 768 MiB admits JPEG ≤ ~33 MP,
-  alpha/palette PNG ≤ ~25 MP.
+  as budget + `memory_limit`. On Q16-HDRI 768 MiB admits JPEG / PNG without
+  alpha ≤ ~65 MP, palette PNG / GIF ≤ ~48 MP, a JPEG turned by EXIF ≤ ~33 MP,
+  PNG with alpha / PDF page ≤ ~28 MP, palette PNG with transparency ≤ ~22 MP.
 - Failed generations (decode failure, guard refusal, output over `maxBytes`)
   are remembered for `failureTtl` when a PSR-16 cache is bound; keyed by the
   rendition path + original `updatedAt`/content hash (key ≤ 64 chars, PSR-16

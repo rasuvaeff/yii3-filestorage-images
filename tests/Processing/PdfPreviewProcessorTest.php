@@ -7,12 +7,15 @@ namespace Rasuvaeff\Yii3FilestorageImages\Tests\Processing;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Rasuvaeff\Yii3FilestorageImages\Exception\ProcessingFailedException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
+use Rasuvaeff\Yii3FilestorageImages\Fit;
 use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 use Rasuvaeff\Yii3FilestorageImages\Processing\PdfPreviewProcessor;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\CroppingReference;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickLimits;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickPolicy;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Pdf;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Pixels;
 use Testo\Assert;
 use Testo\Codecov\Covers;
 use Testo\Core\Exception\SkipTest;
@@ -487,6 +490,184 @@ final class PdfPreviewProcessorTest
     {
         yield 'a budget the page fits' => [67_108_864];
         yield 'a budget the page is over' => [4096];
+    }
+
+    /**
+     * @return iterable<string, array{Preset}>
+     */
+    public static function croppingPipelineProvider(): iterable
+    {
+        yield 'contained: the crop window is the whole page' => [
+            new Preset(name: 'pdf', format: Format::Png, width: 100),
+        ];
+        // The page renders 416x207: a box of exactly that is the whole page…
+        yield 'covering a box of the page\'s own size: still the whole page' => [
+            new Preset(name: 'pdf', format: Format::Png, width: 416, height: 207, fit: Fit::Cover),
+        ];
+        // …and 2:1 is not: two pixel columns are trimmed.
+        yield 'covering a box a hair narrower: a crop of two columns' => [
+            new Preset(name: 'pdf', format: Format::Png, width: 100, height: 50, fit: Fit::Cover),
+        ];
+        yield 'covering a square: a real crop' => [
+            new Preset(name: 'pdf', format: Format::Png, width: 50, height: 50, fit: Fit::Cover),
+        ];
+        yield 'flattened into a JPEG' => [
+            new Preset(name: 'pdf', format: Format::Jpeg, width: 100),
+        ];
+    }
+
+    /**
+     * A crop whose window is the whole page only copied the page and is left
+     * out. The preview is still, pixel for pixel, what the pipeline that
+     * always cropped produces — and a crop to a smaller window is still made.
+     */
+    #[DataProvider('croppingPipelineProvider')]
+    public function thePreviewIsWhatTheCroppingPipelineMade(Preset $preset): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        if (getenv('SKIP_PDF_RENDERS')) {
+            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        }
+
+        // A 200x100-point page under the default pixel cap renders at the
+        // full 150 DPI onto a fixed media of its pinged size. Painted, not
+        // blank: a blank page looks the same trimmed or squashed.
+        $pdf = Pdf::painted(200, 100);
+        $processed = $this->processor()->process($this->stream($pdf), 'application/pdf', $preset);
+        $preview = Pixels::of((string) $processed->stream);
+
+        Assert::same($preview, Pixels::of(CroppingReference::pdf($pdf, $preset, 150.0, '200x100')));
+        Assert::same([$processed->width, $processed->height], [$preview['width'], $preview['height']]);
+    }
+
+    /**
+     * The trimmed page, seen without the reference. Covering a square keeps
+     * the middle half of a 2:1 page: of the red band (the left 30 %) only a
+     * sliver at the left edge is left, and the blue block sits right of the
+     * middle. The whole page squashed into the square would show red a third
+     * of the way across and the blue block left of where it is.
+     */
+    public function coveringASquareKeepsTheMiddleOfThePage(): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        if (getenv('SKIP_PDF_RENDERS')) {
+            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        }
+
+        $trimmed = $this->render(
+            Pdf::painted(200, 100),
+            new Preset(name: 'pdf', format: Format::Png, width: 60, height: 60, fit: Fit::Cover),
+        );
+        $contained = $this->render(
+            Pdf::painted(200, 100),
+            new Preset(name: 'pdf', format: Format::Png, width: 120, height: 60),
+        );
+
+        Assert::same($this->rgb($trimmed, 2, 30), [255, 0, 0]);
+        Assert::same($this->rgb($trimmed, 48, 45), [0, 0, 255]);
+        // Column for column the square is the contained page from its 30th
+        // column on — also where both are blank.
+        foreach ([[2, 30], [15, 30], [48, 45], [48, 10], [38, 45]] as [$x, $y]) {
+            Assert::same(
+                $trimmed->getImagePixelColor($x, $y)->getColor(),
+                $contained->getImagePixelColor($x + 30, $y)->getColor(),
+                "column {$x}, row {$y}",
+            );
+        }
+        // Blank where a squashed page would be red, and where it would be blue.
+        Assert::false($this->rgb($trimmed, 15, 30) === [255, 0, 0]);
+        Assert::false($this->rgb($trimmed, 38, 45) === [0, 0, 255]);
+    }
+
+    /**
+     * @return array{int, int, int}
+     */
+    private function rgb(\Imagick $image, int $x, int $y): array
+    {
+        $colour = $image->getImagePixelColor($x, $y)->getColor();
+
+        return [$colour['r'], $colour['g'], $colour['b']];
+    }
+
+    private function render(string $pdf, Preset $preset): \Imagick
+    {
+        $image = new \Imagick();
+        $image->readImageBlob((string) $this->processor()->process($this->stream($pdf), 'application/pdf', $preset)->stream);
+
+        return $image;
+    }
+
+    /**
+     * Cropping the rendered page to itself held two copies of it. Without
+     * that crop a budget of 1.9 pages is enough: the read alone needs up to
+     * 1.75 (ImageMagick 7 re-allocates the page when ghostscript's raster
+     * turns out to carry alpha), the crop needed 2.
+     */
+    public function aWholePagePreviewKeepsNoSecondCopy(): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        if (getenv('SKIP_PDF_RENDERS')) {
+            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        }
+
+        $pdf = Pdf::page(200, 100);
+        $page = $this->pageMemory($pdf, 150.0, '200x100');
+        // The budget is ImageMagick's total for the process: what an earlier
+        // test still holds is added, so only this page is measured.
+        $budget = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY) + intdiv($page * 19, 10);
+
+        $outcome = ImagickLimits::with(
+            [\Imagick::RESOURCETYPE_DISK => 0],
+            function () use ($pdf, $budget): string {
+                try {
+                    (new PdfPreviewProcessor(new Psr17Factory(), maxMemoryBytes: max(0, $budget)))->process(
+                        $this->stream($pdf),
+                        'application/pdf',
+                        new Preset(name: 'pdf-thumb', format: Format::Webp, width: 100),
+                    );
+                } catch (UnsupportedSourceException $e) {
+                    return $e->getMessage();
+                }
+
+                return 'processed';
+            },
+        );
+
+        Assert::true($page > 0);
+        Assert::same($outcome, 'processed');
+    }
+
+    /**
+     * The pixel memory ImageMagick holds for the rendered first page, by its
+     * own accounting.
+     */
+    private function pageMemory(string $pdf, float $dpi, string $fitPage): int
+    {
+        $spool = (string) tempnam(sys_get_temp_dir(), 'page-memory');
+        file_put_contents($spool, $pdf);
+
+        try {
+            $held = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY);
+            $image = new \Imagick();
+            $image->setResolution($dpi, $dpi);
+            $image->setOption('pdf:fit-page', $fitPage);
+            $image->readImage($spool . '[0]');
+            $page = \Imagick::getResource(\Imagick::RESOURCETYPE_MEMORY) - $held;
+            $image->clear();
+
+            return $page;
+        } finally {
+            @unlink($spool);
+        }
     }
 
     private function processor(): PdfPreviewProcessor

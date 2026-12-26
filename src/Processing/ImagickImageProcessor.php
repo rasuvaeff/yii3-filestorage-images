@@ -106,9 +106,9 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
         [$frameWidth, $frameHeight] = $this->firstFrame($bytes, $selector);
 
         $image = new Imagick();
-        // Held from the read to the encode: the crop and the rotation each
-        // keep a second copy of the frame while they run, and that — not the
-        // read — is the peak.
+        // Held from the read to the encode: a crop to a smaller window and a
+        // rotation each keep a second copy of the frame while they run, and
+        // that — not the read — is the peak.
         $budget = ImagickMemoryBudget::enter($this->maxMemoryBytes);
 
         try {
@@ -130,7 +130,7 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
 
                 $target = TargetSize::calculate($sourceWidth, $sourceHeight, $preset);
 
-                $image->cropImage($target->sourceWidth, $target->sourceHeight, $target->sourceX, $target->sourceY);
+                ImagickCrop::toWindow($image, $target);
                 // Forget the pre-crop canvas geometry, or GIF/PNG offsets
                 // reappear in the output.
                 $image->setImagePage(0, 0, 0, 0);

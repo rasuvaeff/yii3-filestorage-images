@@ -339,22 +339,39 @@ sequences are untested.
 
 The pixel cap counts pixels; a worker runs out of bytes. GD holds 4 bytes per
 pixel inside PHP's `memory_limit`. ImageMagick holds its pixels *outside* it —
-8 to 20 bytes each, by build and by image — and a crop or an EXIF rotation
-keeps a second copy of the frame while it runs. Measured on 6300×6300 sources
-(39.7 MP, inside the default pixel cap), x86-64, one `contain` rendition:
+8 to 20 bytes each, by build and by image — and whatever copies the frame
+holds two of them meanwhile: a crop to a smaller window, a turn or a mirror
+by EXIF orientation, and ImageMagick 7 itself when a PNG's alpha channel
+turns up while it is read. A crop whose window is the whole frame — `contain`,
+and `cover` into a box of the frame's own proportions — is not made: it only
+copied the frame. Measured on 6300×6300 sources (39.7 MP, inside the default
+pixel cap), x86-64, one `contain` rendition:
 
 | Driver | Decoded frame, per MP | Peak, per MP | Peak at 39.7 MP |
 |---|---|---|---|
 | GD (bundled libgd) | 4 MB (truecolor), 1 MB (palette) | 2.7–5 MB | 108 MB (palette PNG) – 197 MB (JPEG), counted by `memory_limit` |
-| Imagick, ImageMagick 7.1 Q16-HDRI (Alpine, Homebrew, upstream builds) | 12 MB (JPEG, RGB), 16 MB (alpha or palette), 20 MB (palette with transparency) | 23–39 MB | 0.94 GB (JPEG), 1.24 GB (palette PNG, PDF page), 1.53 GB (palette PNG with transparency) |
-| Imagick, ImageMagick 6.9 Q16 (Debian, Ubuntu) | 8 MB, 10 MB (palette) | 16–20 MB | 0.6–0.8 GB |
+| Imagick, ImageMagick 7.1 Q16-HDRI (Alpine, Homebrew, upstream builds) | 12 MB (JPEG, RGB), 16 MB (alpha or palette), 20 MB (palette with transparency) | 12–36 MB, by source — the next table | 0.50 GB (JPEG) – 1.39 GB (palette PNG with transparency) |
+| Imagick, ImageMagick 6.9 Q16 (Debian, Ubuntu) | 8 MB, 10 MB (palette) | 8–10 MB; 16–20 MB with a turn or a real crop | 0.3–0.4 GB; 0.6–0.8 GB |
 
-The file size says nothing: the palette PNG is 5 KB, and a 449-byte PDF with
-a 6000-point page costs the same 1.2 GB. Under GD a source past
-`memory_limit` is a PHP fatal error for that request (with the default
-128 MB: a JPEG of about 25 MP and up). Under Imagick nothing in PHP stops it:
-in a 1 GiB container both files got the worker killed (exit 137), and a
-killed worker remembers no failure — the next request does it again.
+By source, on the Q16-HDRI build — the last column is the largest source the
+default 768 MiB budget (below) lets through:
+
+| Source, one `contain` rendition | Peak, per MP | Peak at 39.7 MP | Largest in 768 MiB |
+|---|---|---|---|
+| JPEG, PNG without alpha | 12 MB | 0.50 GB | 65 MP |
+| Palette PNG, GIF | 16 MB | 0.65 GB | 48 MP |
+| PNG with alpha, PDF page | 28 MB — the frame is re-allocated with its alpha channel | 1.09 GB, 1.07 GB | 28 MP |
+| Palette PNG with transparency | 36 MB, for the same reason | 1.39 GB | 22 MP |
+| JPEG turned or mirrored by its EXIF orientation | 24 MB — two copies | 0.94 GB | 33 MP |
+| `cover` that trims: a 3:2 JPEG into a square | 20 MB — the frame and its window | 0.49 GB at 24 MP | 40 MP |
+
+The file size says nothing: the palette PNG is 5 KB, the one with
+transparency as well, and the PDF that renders a 39 MP page is 449 bytes.
+Under GD a source past `memory_limit` is a PHP fatal error for that request
+(with the default 128 MB: a JPEG of about 25 MP and up). Under Imagick
+nothing in PHP stops it: in a 1 GiB container the PDF and the transparent PNG
+got the worker killed (exit 137), and a killed worker remembers no failure —
+the next request does it again.
 
 `maxImagickMemoryBytes` (params; `maxMemoryBytes` on `ImagickImageProcessor`
 and `PdfPreviewProcessor`), default **768 MiB**, bounds it. While a source is
@@ -364,20 +381,25 @@ limit alone refuses nothing: past it ImageMagick moves the pixel cache to a
 temporary file (measured: the same peak as page cache, plus 600 MB written).
 A source over the budget is an `UnsupportedSourceException` before its pixels
 are allocated — remembered like any guard refusal, a skip for
-`filestorage:warm`. The same two files in the same 1 GiB container: refused
-in 0.6 s at a 645 MB peak (PNG) and in 2 s at 475 MB (PDF — ghostscript runs
-first); a 24 MP JPEG is processed at 580 MB.
+`filestorage:warm`. The same files in the same 1 GiB container: the PDF is
+refused in 1.5 s at a 474 MB peak (ghostscript runs first), the transparent
+PNG in 0.4 s at 633 MB; the 5 KB palette PNG is processed at 647 MB, a
+39.7 MP JPEG at 502 MB, a 24 MP JPEG at 315 MB.
 
 What follows from it:
 
 - The worker needs the budget **on top of** PHP's `memory_limit`: 768 MiB
   fits a 1 GiB worker. Processing several sources at once in one container
   (FPM children) multiplies it.
-- On a Q16-HDRI build 768 MiB admits a JPEG up to about 33 MP, a PNG with
-  alpha or a palette up to 25 MP, a palette PNG with transparency up to
-  20 MP. Sources between that and `maxSourcePixels` are refused; raise the
-  budget (and the worker) for them, or lower `maxSourcePixels` to what the
-  worker can hold. On a Q16 build it admits everything up to the 40 MP cap.
+- On a Q16-HDRI build 768 MiB holds, for a rendition that does not trim,
+  every JPEG, PNG without alpha, palette PNG and GIF the 40 MP pixel cap
+  admits — unless its EXIF orientation turns it: then up to about 33 MP. A
+  `cover` that trims needs the frame plus its window: a 3:2 JPEG into a
+  square passes up to 40 MP, a wider window less. A PNG with alpha or a PDF
+  page passes up to 28 MP, a palette PNG with transparency up to 22 MP.
+  Sources between that and `maxSourcePixels` are refused; raise the budget
+  (and the worker) for them. On a Q16 build it admits everything up to the
+  40 MP cap.
 - A `disk` limit the installation set itself is kept: Debian and Ubuntu ship
   `policy.xml` with 256 MiB–1 GiB of memory and 1–2 GiB of disk, and there a
   large source spills to a temporary file as it did before (slow, bounded by

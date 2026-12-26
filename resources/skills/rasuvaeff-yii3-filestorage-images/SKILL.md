@@ -38,7 +38,9 @@ capability. Namespace `Rasuvaeff\Yii3FilestorageImages\`. Full API reference:
    frame and canvas, force the coder from the detected media type, decode only
    `[0]`, and narrow IM's resource limits only for the read. Pixels are not
    bytes: ImageMagick holds 8–20 bytes per pixel outside `memory_limit`, twice
-   during the crop. `maxImagickMemoryBytes` (default 768 MiB) is held from
+   during a turn by EXIF orientation or a crop to a smaller window (a crop to
+   the whole frame is skipped — `ImagickCrop`; never for a frame off its
+   page's origin). `maxImagickMemoryBytes` (default 768 MiB) is held from
    the read to the encode — never put it back after the read, and never rely
    on IM's `memory` limit alone (past it IM spills to disk; the budget closes
    an unbounded `disk` too). Size the worker as budget + `memory_limit`.
