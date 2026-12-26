@@ -97,16 +97,36 @@ does. Run `make test-images` whenever a processor changes.
   processors, params `maxImagickMemoryBytes`, default 768 MiB) lowers MEMORY
   to the budget and DISK to 0 *when DISK is unbounded*; a finite DISK
   (`policy.xml` on Debian/Ubuntu) is kept, so those installations spill as
-  before. Never narrow it to the read: the peak is the crop/rotation, exactly
-  two copies of the frame (`theBudgetCoversTheCropsSecondCopy`). Measured on
-  IM 7.1.2 Q16-HDRI: 12–20 bytes per pixel per copy; a 5 KB PNG of 6300x6300
-  took 1.24 GB and exit 137 in a 1 GiB container, with the budget — a refusal
-  at 645 MB. The verdict is `CacheError` (445) while the budget lowered
+  before. Never narrow it to the read: a crop to a smaller window, a turn or
+  a mirror keeps a second copy of the frame
+  (`theBudgetCoversTheCropsSecondCopy`,
+  `aStepThatCopiesTheFrameStillCountsAgainstTheBudget`). Measured on
+  IM 7.1.2 Q16-HDRI: 12–20 bytes per pixel per copy; a 449-byte PDF takes
+  1.07 GB and exit 137 in a 1 GiB container, with the budget — a refusal
+  at 474 MB. The verdict is `CacheError` (445) while the budget lowered
   something → `UnsupportedSourceException` (remembered). IM 6 reports a
   read-time refusal of a palette image or a GIF as code 1 / 400: that stays a
   transient failure — so the budget tests use a truecolor source. Skipped
   under ZTS like the read narrowing. Do not lower the default
   `maxSourcePixels` to "match" the budget without the owner's decision.
+- **A crop to the whole frame is not made** (`Processing\ImagickCrop`, both
+  Imagick processors). `cropImage()` always copies, also when the window is
+  everything, and that copy was the peak: 39.7 MP palette PNG 1239 → 647 MB,
+  JPEG 941 → 502 MB. Skipped only when the window has the frame's size **and**
+  the frame sits at its page's origin: ImageMagick crops in page coordinates,
+  so for a GIF frame placed off its logical screen's origin (or a PNG with
+  `oFFs`) the same geometry *trims* the frame by the offset (60x40 at +10+20
+  → 50x20) — that frame stays on the cropping path, or the rendition changes.
+  `FullFrameCropTest` compares every case, decoded pixel for pixel, with
+  `tests/Support/CroppingReference` — a frozen copy of the pipeline that
+  always crops; keep it a copy, never a call into `src`. Not skippable, each
+  measured: the turn/mirror by EXIF orientation (two copies, 24 MB per MP),
+  a crop to a smaller window, and IM 7's re-allocation of the frame when a
+  PNG's alpha channel turns up during the read (RGBA PNG and ghostscript's
+  page: 12 + 16 bytes per pixel). Turning after the resize would save the
+  copy but is not bit-identical — it needs a preset version decision. The
+  budget tests add `Imagick::getResource(MEMORY)` to the budget: the limit is
+  the process total, and a failed test elsewhere may still hold pixels.
 - **ImageMagick's WebP coder ignores `[0]`** and decodes every frame
   (measured, pass 2 N2). An animated WebP is cut down to its first `ANMF`
   frame by `Processing\WebpFirstFrame` (container walk, no decoding) and
