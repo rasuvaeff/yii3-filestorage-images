@@ -57,6 +57,18 @@ ImageMetadataStorage($s)`.
   WebP: the first `ANMF` frame is cut out of the RIFF container as a still
   before decoding (IM's WebP coder ignores `[0]`); a malformed container is a
   `ProcessingFailedException`.
+- Memory: ImageMagick's pixels live outside PHP's `memory_limit` — measured
+  23–39 MB per megapixel at the peak on a Q16-HDRI build (16–20 on Q16), two
+  copies of the frame during the crop; GD takes ~4.5 MB per megapixel inside
+  `memory_limit`. A 5 KB PNG of 6300x6300 (inside the pixel cap) took 1.24 GB
+  and got a 1 GiB worker killed. `maxImagickMemoryBytes` (default 805'306'368
+  = 768 MiB; `maxMemoryBytes` on the Imagick processors; 0 = off) lowers IM's
+  `memory` limit to the budget and an *unbounded* `disk` limit to zero while a
+  source is processed (restored after; a disk limit set by `policy.xml` is
+  kept; skipped under ZTS): a source over it is `UnsupportedSourceException`
+  (remembered), not a spill to disk and not a killed worker. Size the worker
+  as budget + `memory_limit`. On Q16-HDRI 768 MiB admits JPEG ≤ ~33 MP,
+  alpha/palette PNG ≤ ~25 MP.
 - Failed generations (decode failure, guard refusal, output over `maxBytes`)
   are remembered for `failureTtl` when a PSR-16 cache is bound; keyed by the
   rendition path + original `updatedAt`/content hash (key ≤ 64 chars, PSR-16
@@ -66,7 +78,10 @@ ImageMetadataStorage($s)`.
   errors are about the file) are never remembered. A cache that throws is a miss on
   read and a no-op on write. A remembered failure is rethrown with its
   kind (unsupported → `UnsupportedSourceException`, decode →
-  `ProcessingFailedException`, size → `DerivativeGenerationException`).
+  `ProcessingFailedException`, size → `DerivativeGenerationException`). The
+  fresh "output over `maxBytes`" is a `DerivativeGenerationException` too (the
+  store's `SizeLimitExceededException` as `getPrevious()`), so `Srcset::for()`
+  leaves that preset out.
 - SVG is never processed into raster variants; use `SvgSanitizerInterface` at
   upload time and still serve SVG as attachment unless on a cookie-less origin.
 
@@ -92,6 +107,7 @@ ImageMetadataStorage($s)`.
     'failureTtl' => 'PT5M',        // how long a failed generation is remembered (needs PSR-16)
     'maxSourceBytes' => 67_108_864,
     'maxSourcePixels' => 40_000_000,
+    'maxImagickMemoryBytes' => 805_306_368, // IM pixel memory per source, outside memory_limit; 0 = off
     'svg' => ['maxBytes' => 2_097_152, 'maxElements' => 10_000],
 ],
 'yiisoft/yii-console' => ['commands' => ['filestorage:warm' => WarmCommand::class]],
@@ -129,7 +145,7 @@ variant tokens through it. `UnknownPresetException` extends core's
 Throws: `UnknownPresetException`, `UnsupportedSourceException` (skip-grade:
 unprocessable combination or over a guard), `ProcessingFailedException`
 (corrupt bytes), `DerivativeGenerationException` (no capability / missing
-original / lock timeout / remembered output over `maxBytes`). All implement
+original / lock timeout / output over `maxBytes`, fresh or remembered). All implement
 the core `FilestorageException`. An ImageMagick `policy.xml` refusal is
 `UnsupportedSourceException`. A file path that does not fit the store's
 layout surfaces core's `InvalidArgumentException` (misconfigured store).
@@ -161,9 +177,11 @@ interface ImageProcessorInterface {
 ```
 
 - `GdImageProcessor`, `ImagickImageProcessor` — construct with
-  `(StreamFactoryInterface $streams, int $maxSourceBytes = 67_108_864, int $maxSourcePixels = 40_000_000)`.
-- `CompositeImageProcessor::fromAvailable($streams, ...)` — Imagick first,
-  then GD, by loaded extensions; this is the DI default for
+  `(StreamFactoryInterface $streams, int $maxSourceBytes = 67_108_864, int $maxSourcePixels = 40_000_000)`;
+  `ImagickImageProcessor` and `PdfPreviewProcessor` take a fourth
+  `int $maxMemoryBytes = 805_306_368` (0 = no budget).
+- `CompositeImageProcessor::fromAvailable($streams, $maxSourceBytes, $maxSourcePixels, $maxImagickMemoryBytes)`
+  — Imagick first, then GD, by loaded extensions; this is the DI default for
   `ImageProcessorInterface`.
 - `ProcessedImage` — `$stream` (seekable, rewound), `$width`, `$height`.
 - `TargetSize::calculate(int $sourceWidth, int $sourceHeight, Preset $preset)` —

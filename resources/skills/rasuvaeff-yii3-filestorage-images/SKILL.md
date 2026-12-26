@@ -36,7 +36,12 @@ capability. Namespace `Rasuvaeff\Yii3FilestorageImages\`. Full API reference:
    ping frame `[0]`
    (filename selector — `readImageBlob()`'s second argument ignores it), check
    frame and canvas, force the coder from the detected media type, decode only
-   `[0]`, and narrow IM's resource limits only for the read.
+   `[0]`, and narrow IM's resource limits only for the read. Pixels are not
+   bytes: ImageMagick holds 8–20 bytes per pixel outside `memory_limit`, twice
+   during the crop. `maxImagickMemoryBytes` (default 768 MiB) is held from
+   the read to the encode — never put it back after the read, and never rely
+   on IM's `memory` limit alone (past it IM spills to disk; the budget closes
+   an unbounded `disk` too). Size the worker as budget + `memory_limit`.
 
 4. **Blob-scoped purity.** Under dedup, renditions live beside the shared
    stored object, where the store's layout puts them (`DirectoryLayout`:
