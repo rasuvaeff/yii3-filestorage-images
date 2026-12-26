@@ -74,16 +74,20 @@ final readonly class ReencodingStorage implements StorageInterface
         $detected = $this->mime->detect($upload);
         $format = $detected === null ? null : (self::RECIPES[$detected] ?? null);
 
-        if ($format !== null && $this->processor->supports($detected, $format)) {
-            // Preset::MAX_DIMENSION with upscale=false keeps the pixels as
-            // they are; only the encoding — and with it the metadata — is new.
-            $processed = $this->processor->process($upload->stream(), $detected, new Preset(
-                name: 'reencoded',
-                format: $format,
-                width: Preset::MAX_DIMENSION,
-                height: Preset::MAX_DIMENSION,
-                quality: 92,
-            ));
+        // Preset::MAX_DIMENSION with upscale=false keeps the pixels as they
+        // are; only the encoding — and with it the metadata — is new.
+        $recipe = $format === null ? null : new Preset(
+            name: 'reencoded',
+            format: $format,
+            width: Preset::MAX_DIMENSION,
+            height: Preset::MAX_DIMENSION,
+            quality: 92,
+        );
+
+        // The processor is asked about the whole recipe — its format and its
+        // fit — not about the format alone.
+        if ($recipe !== null && $this->processor->supports($detected, $recipe)) {
+            $processed = $this->processor->process($upload->stream(), $detected, $recipe);
             $upload = Upload::fromStream(
                 stream: $processed->stream,
                 originalName: $upload->originalName,

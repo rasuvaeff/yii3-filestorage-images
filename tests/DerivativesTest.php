@@ -7,15 +7,18 @@ namespace Rasuvaeff\Yii3FilestorageImages\Tests;
 use DateInterval;
 use Psr\SimpleCache\CacheInterface;
 use Rasuvaeff\Understudy\Arg;
+use Rasuvaeff\Understudy\Invocation;
 use Rasuvaeff\Understudy\Understudy;
 use Rasuvaeff\Yii3Filestorage\Exception\SizeLimitExceededException;
 use Rasuvaeff\Yii3Filestorage\Exception\UploadSizeException;
 use Rasuvaeff\Yii3Filestorage\File;
+use Rasuvaeff\Yii3Filestorage\Policy\DeliveryPolicy;
 use Rasuvaeff\Yii3Filestorage\Policy\DeliveryPolicyRegistry;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeResolverInterface;
 use Rasuvaeff\Yii3Filestorage\Store\FileSystem\FileSystemStore;
 use Rasuvaeff\Yii3Filestorage\Store\Layout\FlatSiblingLayout;
 use Rasuvaeff\Yii3Filestorage\Store\Layout\ObjectLayoutInterface;
+use Rasuvaeff\Yii3Filestorage\Store\StoredObjectId;
 use Rasuvaeff\Yii3Filestorage\Store\StoreRegistry;
 use Rasuvaeff\Yii3Filestorage\Test\InMemoryStore;
 use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlGeneratorInterface;
@@ -24,6 +27,7 @@ use Rasuvaeff\Yii3FilestorageImages\Exception\DerivativeGenerationException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\ProcessingFailedException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnknownPresetException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
+use Rasuvaeff\Yii3FilestorageImages\Fit;
 use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 use Rasuvaeff\Yii3FilestorageImages\PresetRegistry;
@@ -84,7 +88,7 @@ final class DerivativesTest
         Assert::false($derivatives->ensure($file, 'thumb'));
         verify(fn() => $this->processor->process(Arg::any(), Arg::any(), Arg::any()), times: 1);
         Assert::same(\count($this->store->derivativeWrites), 1);
-        Assert::same($this->store->derivativeBytes($file, $derivatives->descriptor('thumb')), 'processed:thumb-v1');
+        Assert::same($this->store->derivativeBytes($file, $derivatives->descriptor($file, 'thumb')), 'processed:thumb-v1');
     }
 
     public function generationRunsUnderTheBlobScopedLockAndReleasesIt(): void
@@ -109,7 +113,7 @@ final class DerivativesTest
         // Under dedup a second logical row shares the physical path — and
         // therefore the rendition and the lock name, keyed by BlobId.
         $twin = Fixtures::file(id: 'file-2', relativePath: $file->relativePath);
-        Assert::true($this->store->hasDerivative($twin, $derivatives->descriptor('thumb')));
+        Assert::true($this->store->hasDerivative($twin, $derivatives->descriptor($file, 'thumb')));
         $derivatives->ensure($twin, 'thumb');
         verify(fn() => $this->processor->process(Arg::any(), Arg::any(), Arg::any()), times: 1);
     }
@@ -185,7 +189,7 @@ final class DerivativesTest
         $derivatives = $this->derivatives();
 
         // The winner's output appears between the first probe and the lock.
-        $this->store->putDerivative($file, $derivatives->descriptor('thumb'), 'their bytes');
+        $this->store->putDerivative($file, $derivatives->descriptor($file, 'thumb'), 'their bytes');
 
         Assert::false($derivatives->ensure($file, 'thumb'));
         verify(fn() => $this->processor->process(Arg::any(), Arg::any(), Arg::any()), never: true);
@@ -417,7 +421,7 @@ final class DerivativesTest
 
     public function descriptorExposesThePhysicalIdentity(): void
     {
-        Assert::same($this->derivatives()->descriptor('thumb')->fileName(), 'thumb-v1.webp');
+        Assert::same($this->derivatives()->descriptor(Fixtures::file(), 'thumb')->fileName(), 'thumb-v1.webp');
     }
 
     /**
@@ -775,7 +779,7 @@ final class DerivativesTest
         $this->store->setObject($file->relativePath, 'original bytes');
         $derivatives = $this->derivatives();
 
-        $derivatives->ensure($file, 'thumb', lockTimeoutSeconds: 120);
+        $derivatives->ensure($file, 'thumb', lockTimeout: new DateInterval('PT2M'));
 
         $waits = Arg::captor();
         verify(fn() => $this->mutex->acquire($waits->capture()), times: 1);
@@ -903,7 +907,7 @@ final class DerivativesTest
         $this->store->setObject($file->relativePath, 'original bytes');
         $this->processor = Doubles::processor(supports: false);
         $derivatives = $this->derivatives();
-        $this->store->putDerivative($file, $derivatives->descriptor('thumb'), 'generated earlier');
+        $this->store->putDerivative($file, $derivatives->descriptor($file, 'thumb'), 'generated earlier');
 
         Assert::false($derivatives->ensure($file, 'thumb'));
         verify(fn() => $this->mutexes->create(Arg::any()), never: true);
@@ -959,12 +963,188 @@ final class DerivativesTest
         ));
         $expected = 'fsimg.failed.' . substr(hash('sha256', implode("\0", [
             'memory',
-            $this->store->layout()->derivativePath($file, $derivatives->descriptor('thumb')),
+            $this->store->layout()->derivativePath(
+                new StoredObjectId($file->relativePath),
+                $derivatives->descriptor($file, 'thumb'),
+            ),
             $file->updatedAt->format('U.u'),
             self::SHA,
         ])), 0, 48);
         Assert::same(\count($sets), 1);
         Assert::same($sets[0]->getKey(), $expected);
+    }
+
+    /**
+     * @return iterable<string, array{DeliveryPolicy|null, string}>
+     */
+    public static function deliveryProvider(): iterable
+    {
+        // No policy for the group is the restrictive one: a download.
+        yield 'the default policy' => [null, 'attachment'];
+        yield 'a group that may be shown' => [new DeliveryPolicy(forceDownload: false), 'inline'];
+        yield 'a group that must be downloaded' => [new DeliveryPolicy(forceDownload: true), 'attachment'];
+    }
+
+    /**
+     * Core 0.11: a store's expiring URL for a rendition is asked to carry the
+     * rendition's delivery options, as an original's has to — the media type
+     * of the rendition (not of its source) and the disposition the group's
+     * policy sets. The store double writes what it was handed into the URL.
+     */
+    #[DataProvider('deliveryProvider')]
+    public function aStoreUrlCarriesTheRenditionsDeliveryOptions(?DeliveryPolicy $policy, string $disposition): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+        $derivatives = $this->derivatives(
+            stores: new StoreRegistry([new DerivativeUrlMemoryStore($this->store, publicUrls: false)]),
+            deliveryPolicies: new DeliveryPolicyRegistry($policy instanceof DeliveryPolicy ? ['common' => $policy] : []),
+        );
+
+        Assert::same(
+            $derivatives->urlFor($file, 'thumb'),
+            'https://signed.example.test/thumb-v1.webp?expires='
+                . Fixtures::now()->add(new DateInterval('PT1H'))->getTimestamp()
+                . "&type=image/webp&disposition={$disposition}",
+        );
+    }
+
+    /**
+     * Core 0.11: the resolver contract takes the file. Every preset names its
+     * own format, so the answer does not depend on it yet.
+     */
+    public function theDescriptorIsTheSameForEveryFile(): void
+    {
+        $derivatives = $this->derivatives();
+
+        Assert::same(
+            $derivatives->descriptor(Fixtures::file(id: 'file-2', mimeType: 'image/gif'), 'thumb')->fileName(),
+            $derivatives->descriptor(Fixtures::file(), 'thumb')->fileName(),
+        );
+    }
+
+    /**
+     * `supports()` is asked about the whole preset. A processor that does not
+     * implement a fit says so, and the source is refused as unsupported —
+     * never rendered as the fit the processor does have, under the name of
+     * the one that was asked for.
+     */
+    public function aPresetTheProcessorDoesNotImplementIsRefusedNotRenderedAsAnother(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+        $containOnly = Understudy::for(ImageProcessorInterface::class);
+        when(fn() => $containOnly->supports(Arg::any(), Arg::any()))->answers(
+            static fn(Invocation $call): bool => $call->arg('preset') instanceof Preset
+                && $call->arg('preset')->fit === Fit::Contain,
+        );
+        $presets = new PresetRegistry([
+            new Preset(name: 'thumb', format: Format::Webp, width: 100),
+            new Preset(name: 'square', format: Format::Webp, width: 100, height: 100, fit: Fit::Cover),
+        ]);
+        $derivatives = $this->derivatives(processor: $containOnly, presets: $presets);
+
+        try {
+            $derivatives->ensure($file, 'square');
+            Assert::fail('a fit the processor does not implement must be refused');
+        } catch (UnsupportedSourceException $e) {
+            Assert::same(
+                $e->getMessage(),
+                'No available processor turns "image/png" into preset "square" (webp, cover)',
+            );
+        }
+        verify(fn() => $containOnly->process(Arg::any(), Arg::any(), Arg::any()), never: true);
+        // The preset it does implement is asked about by the same object.
+        verify(fn() => $containOnly->supports('image/png', $presets->get('square')), times: 1);
+    }
+
+    /**
+     * @return iterable<string, array{DateInterval|null, int}>
+     */
+    public static function lockTimeoutProvider(): iterable
+    {
+        yield 'the default: ten seconds' => [null, 10];
+        yield 'seconds' => [new DateInterval('PT45S'), 45];
+        yield 'minutes and seconds' => [new DateInterval('PT1M30S'), 90];
+        yield 'no wait' => [new DateInterval('PT0S'), 0];
+    }
+
+    /**
+     * The wait is a duration, and the mutex is handed its whole seconds.
+     */
+    #[DataProvider('lockTimeoutProvider')]
+    public function theLockIsWaitedForTheConfiguredDuration(?DateInterval $lockTimeout, int $seconds): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+
+        (new Derivatives(
+            stores: new StoreRegistry([$this->store]),
+            presets: new PresetRegistry([new Preset(name: 'thumb', format: Format::Webp, width: 100)]),
+            processor: $this->processor,
+            mutexes: $this->mutexes,
+            deliveryPolicies: new DeliveryPolicyRegistry(),
+            clock: new StaticClock(Fixtures::now()),
+            lockTimeout: $lockTimeout,
+        ))->ensure($file, 'thumb');
+
+        $waits = Arg::captor();
+        verify(fn() => $this->mutex->acquire($waits->capture()), times: 1);
+        Assert::same($waits->last(), $seconds);
+    }
+
+    /** The facade pinned to another generator keeps its own wait. */
+    public function aPinnedFacadeKeepsTheLockTimeout(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+
+        (new Derivatives(
+            stores: new StoreRegistry([$this->store]),
+            presets: new PresetRegistry([new Preset(name: 'thumb', format: Format::Webp, width: 100)]),
+            processor: $this->processor,
+            mutexes: $this->mutexes,
+            deliveryPolicies: new DeliveryPolicyRegistry(),
+            clock: new StaticClock(Fixtures::now()),
+            lockTimeout: new DateInterval('PT7S'),
+        ))->withProxyUrls(new SignedProxyUrlGenerator())->ensure($file, 'thumb');
+
+        $waits = Arg::captor();
+        verify(fn() => $this->mutex->acquire($waits->capture()), times: 1);
+        Assert::same($waits->last(), 7);
+    }
+
+    /**
+     * A wait the mutex cannot express — it takes whole seconds — is refused
+     * when the facade is built, and when one is passed for a single call.
+     */
+    public function aLockTimeoutTheMutexCannotWaitIsRefused(): void
+    {
+        $file = Fixtures::file();
+        $this->store->setObject($file->relativePath, 'original bytes');
+
+        try {
+            new Derivatives(
+                stores: new StoreRegistry([$this->store]),
+                presets: new PresetRegistry(),
+                processor: $this->processor,
+                mutexes: $this->mutexes,
+                deliveryPolicies: new DeliveryPolicyRegistry(),
+                clock: new StaticClock(Fixtures::now()),
+                lockTimeout: new DateInterval('P1M'),
+            );
+            Assert::fail('a month is not a wait');
+        } catch (\InvalidArgumentException $e) {
+            Assert::string($e->getMessage())->contains('lockTimeout must be a whole number of seconds');
+        }
+
+        try {
+            $this->derivatives()->ensure($file, 'thumb', new DateInterval('P1Y'));
+            Assert::fail('a year is not a wait');
+        } catch (\InvalidArgumentException $e) {
+            Assert::string($e->getMessage())->contains('lockTimeout must be a whole number of seconds');
+        }
+        verify(fn() => $this->mutexes->create(Arg::any()), never: true);
     }
 
     private function derivatives(

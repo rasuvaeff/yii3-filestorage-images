@@ -370,4 +370,41 @@ final class TargetSizeTest
 
         Assert::same([$target->width, $target->height], $expected);
     }
+
+    /**
+     * @return iterable<string, array{Fit}>
+     */
+    public static function fitProvider(): iterable
+    {
+        foreach (Fit::cases() as $fit) {
+            yield $fit->value => [$fit];
+        }
+    }
+
+    /**
+     * Every fit the enum has is one the geometry implements — and says so,
+     * because the processors answer `supports()` by it. A case added to
+     * `Fit` without its geometry fails here first, instead of being rendered
+     * as another fit.
+     */
+    #[DataProvider('fitProvider')]
+    public function everyFitTheEnumHasIsImplemented(Fit $fit): void
+    {
+        Assert::true(TargetSize::handles($fit));
+
+        $target = TargetSize::calculate(400, 200, new Preset(
+            name: 'box',
+            format: Format::Webp,
+            width: 100,
+            height: 100,
+            fit: $fit,
+        ));
+
+        // Not the same geometry under two names: contain keeps the whole
+        // frame, cover trims it to the box.
+        Assert::same(
+            [$target->width, $target->height, $target->sourceWidth],
+            $fit === Fit::Cover ? [100, 100, 200] : [100, 50, 400],
+        );
+    }
 }

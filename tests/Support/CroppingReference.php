@@ -33,6 +33,19 @@ final class CroppingReference
         $image->setFilename(self::CODERS[$mediaType] . ':source[0]');
         $image->readImageBlob($bytes);
         $image->setFilename('');
+        // A GIF frame goes onto its logical screen, and whatever page is left
+        // is dropped — as in `src`: the reference differs from it in the crop
+        // alone.
+        $page = $image->getImagePage();
+        if ($mediaType === 'image/gif'
+            && $page['width'] > 0
+            && $page['height'] > 0
+            && [$image->getImageWidth(), $image->getImageHeight()] !== [$page['width'], $page['height']]
+        ) {
+            $image->setImageBackgroundColor('transparent');
+            $image->extentImage($page['width'], $page['height'], -$page['x'], -$page['y']);
+        }
+        $image->setImagePage(0, 0, 0, 0);
         self::orient($image);
 
         return self::finish($image, $preset);

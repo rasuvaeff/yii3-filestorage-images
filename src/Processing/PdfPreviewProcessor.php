@@ -9,7 +9,6 @@ use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Rasuvaeff\Yii3FilestorageImages\Exception\ProcessingFailedException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
-use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 
 /**
@@ -80,24 +79,24 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
     ) {}
 
     #[Override]
-    public function supports(string $sourceMediaType, Format $output): bool
+    public function supports(string $sourceMediaType, Preset $preset): bool
     {
         if ($sourceMediaType !== 'application/pdf' || !\extension_loaded('imagick')) {
             return false;
         }
 
-        if (!isset(self::ENCODABLE[$output->mediaType()])) {
+        if (!TargetSize::handles($preset->fit) || !isset(self::ENCODABLE[$preset->format->mediaType()])) {
             return false;
         }
 
         return \Imagick::queryFormats('PDF') !== []
-            && \Imagick::queryFormats(self::ENCODABLE[$output->mediaType()]) !== [];
+            && \Imagick::queryFormats(self::ENCODABLE[$preset->format->mediaType()]) !== [];
     }
 
     #[Override]
     public function process(StreamInterface $source, string $sourceMediaType, Preset $preset): ProcessedImage
     {
-        if (!$this->supports($sourceMediaType, $preset->format)) {
+        if (!$this->supports($sourceMediaType, $preset)) {
             throw new UnsupportedSourceException(
                 "PDF preview cannot process \"{$sourceMediaType}\" into \"{$preset->format->value}\"",
             );

@@ -22,11 +22,14 @@ return [
         // ],
         'presets' => [],
         'defaultUrlTtl' => 'PT1H',
-        // Seconds a request waits for another one's generation of the same
-        // rendition — it holds a worker meanwhile, so keep it short.
-        'lockTimeout' => 10,
+        // How long a request waits for another one's generation of the same
+        // rendition — it holds a worker meanwhile, so keep it short. An
+        // ISO 8601 duration like the other spans here; the lock waits whole
+        // seconds, so no months, years or fractions. (An integer of seconds,
+        // the form before 0.11, is refused at boot.)
+        'lockTimeout' => 'PT10S',
         // The same wait for filestorage:warm, which can afford it.
-        'warmLockTimeout' => 60,
+        'warmLockTimeout' => 'PT1M',
         // How long a failed generation is remembered (needs a bound
         // Psr\SimpleCache\CacheInterface; without one nothing is remembered).
         'failureTtl' => 'PT5M',

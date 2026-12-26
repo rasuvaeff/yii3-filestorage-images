@@ -13,6 +13,8 @@ use Rasuvaeff\Yii3FilestorageImages\Preset;
 use Rasuvaeff\Yii3FilestorageImages\Processing\ImagickImageProcessor;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickLimits;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickPolicy;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\ImagickSources;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Pixels;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Png;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Webp;
 use Testo\Assert;
@@ -33,12 +35,32 @@ final class ImagickImageProcessorTest
     public function refusesEverythingWithoutTheExtension(): void
     {
         if (\extension_loaded('imagick')) {
-            Assert::true((new ImagickImageProcessor(new Psr17Factory()))->supports('image/png', Format::Png));
+            Assert::true((new ImagickImageProcessor(new Psr17Factory()))->supports('image/png', new Preset(name: 'thumb', format: Format::Png, width: 10)));
 
             return;
         }
 
-        Assert::false((new ImagickImageProcessor(new Psr17Factory()))->supports('image/png', Format::Png));
+        Assert::false((new ImagickImageProcessor(new Psr17Factory()))->supports('image/png', new Preset(name: 'thumb', format: Format::Png, width: 10)));
+    }
+
+    /**
+     * `supports()` is asked about the whole preset, and answers for its fit
+     * as well as its format: both fits the package has are implemented here.
+     */
+    public function bothFitsAreSupported(): void
+    {
+        $this->requireExtension();
+
+        $processor = new ImagickImageProcessor(new Psr17Factory());
+
+        Assert::true($processor->supports('image/png', new Preset(name: 'box', format: Format::Png, width: 10, height: 10)));
+        Assert::true($processor->supports('image/png', new Preset(
+            name: 'box',
+            format: Format::Png,
+            width: 10,
+            height: 10,
+            fit: Fit::Cover,
+        )));
     }
 
     public function refusesMediaTypesOutsideTheRasterMap(): void
@@ -47,9 +69,9 @@ final class ImagickImageProcessorTest
 
         $processor = new ImagickImageProcessor(new Psr17Factory());
 
-        Assert::false($processor->supports('image/svg+xml', Format::Png));
-        Assert::false($processor->supports('application/pdf', Format::Png));
-        Assert::false($processor->supports('image/x-ms-bmp', Format::Png));
+        Assert::false($processor->supports('image/svg+xml', new Preset(name: 'thumb', format: Format::Png, width: 10)));
+        Assert::false($processor->supports('application/pdf', new Preset(name: 'thumb', format: Format::Png, width: 10)));
+        Assert::false($processor->supports('image/x-ms-bmp', new Preset(name: 'thumb', format: Format::Png, width: 10)));
     }
 
     /**
@@ -941,6 +963,135 @@ final class ImagickImageProcessorTest
         $image->clear();
 
         return $frame;
+    }
+
+    /**
+     * @return iterable<string, array{array{int, int, int, int}}>
+     */
+    public static function gifFrameOnScreenProvider(): iterable
+    {
+        yield 'moved right and down' => [[60, 40, 10, 20]];
+        yield 'moved right' => [[60, 40, 30, 0]];
+        yield 'moved down' => [[60, 40, 0, 35]];
+        yield 'at the origin, smaller than the screen' => [[60, 40, 0, 0]];
+        yield 'in the far corner' => [[60, 40, 40, 40]];
+    }
+
+    /**
+     * A GIF's first frame need not fill the logical screen, and need not
+     * start at its corner. The crop is made in page coordinates, so such a
+     * frame used to be trimmed by its offset and the remainder stretched to
+     * the size of the whole frame (60x40 at +10+20 rendered from 50x20); a
+     * smaller frame at the origin came out as the frame alone. The frame is
+     * placed on its screen, transparent around it — the still a viewer sees
+     * before the second frame, as for an animated WebP.
+     *
+     * @param array{int, int, int, int} $frame
+     */
+    #[DataProvider('gifFrameOnScreenProvider')]
+    public function aGifFrameIsRenderedOnItsLogicalScreen(array $frame): void
+    {
+        $this->requireExtension();
+
+        [$width, $height, $left, $top] = $frame;
+        $gif = ImagickSources::gif(100, 80, [$frame, [100, 80, 0, 0]]);
+
+        // Rendered at the screen's own size, so every pixel can be compared.
+        $processed = (new ImagickImageProcessor(new Psr17Factory()))->process(
+            (new Psr17Factory())->createStream($gif),
+            'image/gif',
+            new Preset(name: 'still', format: Format::Png, width: 100),
+        );
+
+        $rendition = new \Imagick();
+        $rendition->readImageBlob((string) $processed->stream);
+        Assert::same([$processed->width, $processed->height], [100, 80]);
+        Assert::same([$rendition->getImageWidth(), $rendition->getImageHeight()], [100, 80]);
+
+        // The frame as the file holds it, read on its own.
+        $source = new \Imagick();
+        $source->setFilename('GIF:source[0]');
+        $source->readImageBlob($gif);
+        Assert::same([$source->getImageWidth(), $source->getImageHeight()], [$width, $height]);
+
+        $differences = [];
+        foreach ([[0, 0], [99, 0], [0, 79], [99, 79], [50, 40], [$left, $top], [$left + $width - 1, $top + $height - 1], [$left + 7, $top + 5]] as [$x, $y]) {
+            $inside = $x >= $left && $x < $left + $width && $y >= $top && $y < $top + $height;
+            $actual = $rendition->getImagePixelColor($x, $y)->getColor();
+            if ($inside) {
+                // Opaque, and the frame's own pixel.
+                $expected = $source->getImagePixelColor($x - $left, $y - $top)->getColor();
+                $same = [$actual['r'], $actual['g'], $actual['b'], $actual['a']]
+                    === [$expected['r'], $expected['g'], $expected['b'], 1];
+            } else {
+                // Transparent: what colour is not seen does not matter.
+                $expected = ['a' => 0];
+                $same = $actual['a'] === 0;
+            }
+            if (!$same) {
+                $differences[] = "({$x}, {$y}): " . json_encode($actual) . ' is not ' . json_encode($expected);
+            }
+        }
+
+        Assert::same($differences, []);
+    }
+
+    /**
+     * A frame that fills its screen is rendered as it always was — nothing
+     * is placed, and nothing around it is made transparent.
+     */
+    public function aGifFrameThatFillsItsScreenIsLeftAsItIs(): void
+    {
+        $this->requireExtension();
+
+        $gif = ImagickSources::gif(100, 80, [[100, 80, 0, 0], [60, 40, 10, 20]]);
+        $processed = (new ImagickImageProcessor(new Psr17Factory()))->process(
+            (new Psr17Factory())->createStream($gif),
+            'image/gif',
+            new Preset(name: 'still', format: Format::Png, width: 100),
+        );
+
+        $rendition = new \Imagick();
+        $rendition->readImageBlob((string) $processed->stream);
+        $source = new \Imagick();
+        $source->setFilename('GIF:source[0]');
+        $source->readImageBlob($gif);
+
+        Assert::same(
+            $rendition->exportImagePixels(0, 0, 100, 80, 'RGB', \Imagick::PIXEL_CHAR),
+            $source->exportImagePixels(0, 0, 100, 80, 'RGB', \Imagick::PIXEL_CHAR),
+        );
+    }
+
+    /**
+     * ImageMagick writes its virtual canvas into a PNG it cropped, and reads
+     * it back as page geometry. No viewer shows it: the image is its pixels.
+     * The crop used to be shifted by that offset as well; the page is dropped
+     * and the rendition is the one of the same PNG without it.
+     */
+    public function aPngsVirtualCanvasIsNotPartOfTheImage(): void
+    {
+        $this->requireExtension();
+
+        $plain = new \Imagick();
+        $plain->newPseudoImage(60, 40, 'gradient:red-blue');
+        $plain->setImageFormat('PNG');
+        $shifted = clone $plain;
+        $shifted->setImagePage(100, 80, 10, 20);
+
+        $read = new \Imagick();
+        $read->readImageBlob($shifted->getImageBlob());
+        Assert::same($read->getImagePage(), ['width' => 100, 'height' => 80, 'x' => 10, 'y' => 20]);
+
+        $render = static fn(string $png): array => Pixels::of((string) (new ImagickImageProcessor(new Psr17Factory()))->process(
+            (new Psr17Factory())->createStream($png),
+            'image/png',
+            new Preset(name: 'thumb', format: Format::Png, width: 30),
+        )->stream);
+
+        $rendition = $render($shifted->getImageBlob());
+        Assert::same([$rendition['width'], $rendition['height']], [30, 20]);
+        Assert::same($rendition, $render($plain->getImageBlob()));
     }
 
     private function requireWebp(): void

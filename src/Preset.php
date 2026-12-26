@@ -26,6 +26,16 @@ use Rasuvaeff\Yii3FilestorageImages\Exception\InvalidPresetException;
  * the object and keeps serving the old rendition; a signed proxy URL names the
  * preset and serves the new one.
  *
+ * What the version does not name is the code that renders it. The package's
+ * promise about that: within a major version a release changes the pixels
+ * that an existing preset version renders only to fix a security problem or a
+ * rendering that was wrong, and its changelog says so; no release regenerates
+ * a stored rendition, so after such a fix old and new renditions of one
+ * version stand side by side; bumping `version` is how everything gets
+ * rendered by the current code. The promise is about decoded pixels and this
+ * package's code — not about encoded bytes, and not about what ImageMagick,
+ * libgd or their codecs do across their own upgrades.
+ *
  * @api
  */
 final readonly class Preset

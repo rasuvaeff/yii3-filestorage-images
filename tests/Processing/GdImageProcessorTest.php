@@ -30,12 +30,32 @@ final class GdImageProcessorTest
     public function refusesEverythingWithoutTheExtensionEverSayingSo(): void
     {
         if (\extension_loaded('gd')) {
-            Assert::true((new GdImageProcessor(new Psr17Factory()))->supports('image/png', Format::Png));
+            Assert::true((new GdImageProcessor(new Psr17Factory()))->supports('image/png', new Preset(name: 'thumb', format: Format::Png, width: 10)));
 
             return;
         }
 
-        Assert::false((new GdImageProcessor(new Psr17Factory()))->supports('image/png', Format::Png));
+        Assert::false((new GdImageProcessor(new Psr17Factory()))->supports('image/png', new Preset(name: 'thumb', format: Format::Png, width: 10)));
+    }
+
+    /**
+     * `supports()` is asked about the whole preset, and answers for its fit
+     * as well as its format: both fits the package has are implemented here.
+     */
+    public function bothFitsAreSupported(): void
+    {
+        $this->requireExtension();
+
+        $processor = new GdImageProcessor(new Psr17Factory());
+
+        Assert::true($processor->supports('image/png', new Preset(name: 'box', format: Format::Png, width: 10, height: 10)));
+        Assert::true($processor->supports('image/png', new Preset(
+            name: 'box',
+            format: Format::Png,
+            width: 10,
+            height: 10,
+            fit: Fit::Cover,
+        )));
     }
 
     public function refusesMediaTypesOutsideTheRasterMap(): void
@@ -44,11 +64,11 @@ final class GdImageProcessorTest
 
         $processor = new GdImageProcessor(new Psr17Factory());
 
-        Assert::false($processor->supports('image/svg+xml', Format::Png));
-        Assert::false($processor->supports('application/pdf', Format::Png));
+        Assert::false($processor->supports('image/svg+xml', new Preset(name: 'thumb', format: Format::Png, width: 10)));
+        Assert::false($processor->supports('application/pdf', new Preset(name: 'thumb', format: Format::Png, width: 10)));
         // An unmapped source is not "unknown", it is refused — even when the
         // output format is fine.
-        Assert::false($processor->supports('image/x-ms-bmp', Format::Png));
+        Assert::false($processor->supports('image/x-ms-bmp', new Preset(name: 'thumb', format: Format::Png, width: 10)));
     }
 
     #[DataProvider('outputFormatProvider')]

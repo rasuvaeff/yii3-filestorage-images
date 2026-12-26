@@ -31,6 +31,7 @@ use ReflectionProperty;
 use Testo\Assert;
 use Testo\Codecov\CoversNothing;
 use Testo\Core\Exception\SkipTest;
+use Testo\Data\DataProvider;
 use Testo\Test;
 use Yiisoft\Di\Container;
 use Yiisoft\Di\ContainerConfig;
@@ -101,14 +102,15 @@ final class ConfigWiringTest
 
         $failures = new ReflectionProperty(Derivatives::class, 'failures');
         $ttl = new ReflectionProperty(Derivatives::class, 'failureTtl');
-        $lock = new ReflectionProperty(Derivatives::class, 'lockTimeoutSeconds');
+        $lock = new ReflectionProperty(Derivatives::class, 'lockSeconds');
         $derivatives = $with->get(Derivatives::class);
         Assert::same($failures->getValue($derivatives), $cache);
         Assert::same($ttl->getValue($derivatives)->i, 5);
         Assert::same($lock->getValue($derivatives), 10);
-        Assert::same((new ReflectionProperty(WarmCommand::class, 'lockTimeoutSeconds'))->getValue(
-            $with->get(WarmCommand::class),
-        ), 60);
+        // The shipped durations: PT10S for a request, PT1M for warm.
+        $warm = (new ReflectionProperty(WarmCommand::class, 'lockTimeout'))->getValue($with->get(WarmCommand::class));
+        Assert::instanceOf($warm, \DateInterval::class);
+        Assert::same([$warm->i, $warm->s], [1, 0]);
 
         $without = new Container(ContainerConfig::create()->withDefinitions($this->definitions() + $this->serviceDoubles()));
         Assert::null($failures->getValue($without->get(Derivatives::class)));
@@ -145,6 +147,72 @@ final class ConfigWiringTest
         $own = new Container(ContainerConfig::create()->withDefinitions($definitions + $this->serviceDoubles()));
 
         Assert::same($budgets($own->get(ImageProcessorInterface::class)), [0, 0]);
+    }
+
+    /**
+     * @return iterable<string, array{non-empty-string, mixed, string}>
+     */
+    public static function staleLockTimeoutProvider(): iterable
+    {
+        yield 'the request wait as seconds' => [
+            'lockTimeout',
+            10,
+            'rasuvaeff/yii3-filestorage-images: "lockTimeout" is an ISO 8601 duration since 0.11, not a number of'
+            . ' seconds: write "PT10S" instead of 10',
+        ];
+        yield 'the warm wait as seconds' => [
+            'warmLockTimeout',
+            60,
+            'rasuvaeff/yii3-filestorage-images: "warmLockTimeout" is an ISO 8601 duration since 0.11, not a number'
+            . ' of seconds: write "PT60S" instead of 60',
+        ];
+        yield 'a wait the lock cannot wait' => [
+            'lockTimeout',
+            'P1M',
+            'rasuvaeff/yii3-filestorage-images: "lockTimeout" must be a whole number of seconds, minutes, hours or'
+            . ' days, and not negative — the generation lock waits in whole seconds, and a month or a year has no'
+            . ' fixed length',
+        ];
+    }
+
+    /**
+     * The two waits became ISO 8601 durations in 0.11. An application that
+     * still overrides one with seconds is stopped when its configuration is
+     * built — by the file itself, before any service is asked for — and told
+     * the key and the form to write.
+     *
+     * @param non-empty-string $key
+     */
+    #[DataProvider('staleLockTimeoutProvider')]
+    public function aLockTimeoutTheLockCannotUseStopsTheBoot(string $key, mixed $value, string $message): void
+    {
+        $params = $this->params();
+        $params['rasuvaeff/yii3-filestorage-images'][$key] = $value;
+
+        try {
+            (static fn(array $params): array => require __DIR__ . '/../config/di.php')($params);
+            Assert::fail('the configuration must not build');
+        } catch (\InvalidArgumentException $e) {
+            Assert::same($e->getMessage(), $message);
+        }
+    }
+
+    /** An application's own durations reach both services. */
+    public function theLockTimeoutsFlowFromParams(): void
+    {
+        $params = $this->params();
+        $params['rasuvaeff/yii3-filestorage-images']['lockTimeout'] = 'PT3S';
+        $params['rasuvaeff/yii3-filestorage-images']['warmLockTimeout'] = 'PT5M';
+        $definitions = (static fn(array $params): array => require __DIR__ . '/../config/di.php')($params);
+        $own = new Container(ContainerConfig::create()->withDefinitions($definitions + $this->serviceDoubles()));
+
+        Assert::same(
+            (new ReflectionProperty(Derivatives::class, 'lockSeconds'))->getValue($own->get(Derivatives::class)),
+            3,
+        );
+        $warm = (new ReflectionProperty(WarmCommand::class, 'lockTimeout'))->getValue($own->get(WarmCommand::class));
+        Assert::instanceOf($warm, \DateInterval::class);
+        Assert::same($warm->i, 5);
     }
 
     public function shippedPresetParamsBuildTheDocumentedShape(): void

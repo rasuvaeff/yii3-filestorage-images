@@ -126,9 +126,9 @@ final class SrcsetTest
         ]);
         $processor = new class implements ImageProcessorInterface {
             #[\Override]
-            public function supports(string $sourceMediaType, Format $output): bool
+            public function supports(string $sourceMediaType, Preset $preset): bool
             {
-                return $output !== Format::Avif;
+                return $preset->format !== Format::Avif;
             }
 
             #[\Override]
@@ -168,7 +168,7 @@ final class SrcsetTest
 
         Assert::same(
             Srcset::for($this->derivatives(null, $presets, stores: $stores), $presets, Fixtures::file()),
-            'https://signed.example.test/wide-v1.webp?expires=1767229200 800w',
+            'https://signed.example.test/wide-v1.webp?expires=1767229200&type=image/webp&disposition=attachment 800w',
         );
     }
 
@@ -252,9 +252,9 @@ final class SrcsetTest
         };
         $processor = new class implements ImageProcessorInterface {
             #[\Override]
-            public function supports(string $sourceMediaType, Format $output): bool
+            public function supports(string $sourceMediaType, Preset $preset): bool
             {
-                return $output !== Format::Avif;
+                return $preset->format !== Format::Avif;
             }
 
             #[\Override]

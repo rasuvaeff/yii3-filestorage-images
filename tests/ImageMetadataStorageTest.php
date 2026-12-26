@@ -4,20 +4,35 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\Yii3FilestorageImages\Tests;
 
+use DateInterval;
 use DateTimeImmutable;
 use Rasuvaeff\Understudy\Arg;
 use Rasuvaeff\Understudy\Understudy;
+use Rasuvaeff\Yii3Filestorage\Exception\InvalidConfigException;
 use Rasuvaeff\Yii3Filestorage\File;
+use Rasuvaeff\Yii3Filestorage\Id\Uuid7IdGenerator;
+use Rasuvaeff\Yii3Filestorage\Mime\FinfoMimeTypeDetector;
+use Rasuvaeff\Yii3Filestorage\Path\RandomPathGenerator;
+use Rasuvaeff\Yii3Filestorage\Policy\DeliveryPolicyRegistry;
+use Rasuvaeff\Yii3Filestorage\Policy\PolicyRegistry;
+use Rasuvaeff\Yii3Filestorage\Storage;
 use Rasuvaeff\Yii3Filestorage\StorageInterface;
+use Rasuvaeff\Yii3Filestorage\Store\StoreRegistry;
+use Rasuvaeff\Yii3Filestorage\Test\InMemoryStore;
+use Rasuvaeff\Yii3Filestorage\Test\MemoryRepository;
 use Rasuvaeff\Yii3Filestorage\Upload;
+use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlAwareStorageInterface;
+use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlGeneratorInterface;
 use Rasuvaeff\Yii3FilestorageImages\ImageMetadataStorage;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Fixtures;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\Png;
+use Rasuvaeff\Yii3FilestorageImages\Tests\Support\SignedProxyUrlGenerator;
 use Rasuvaeff\Yii3FilestorageImages\Tests\Support\TrickleStream;
 use Testo\Assert;
 use Testo\Codecov\Covers;
 use Testo\Data\DataProvider;
 use Testo\Test;
+use Yiisoft\Test\Support\Clock\StaticClock;
 
 use function Rasuvaeff\Understudy\when;
 
@@ -120,6 +135,106 @@ final class ImageMetadataStorageTest
         Assert::true($decorated->exists(Fixtures::file()));
         Assert::true($decorated->remove('file-1'));
         Assert::same($decorated->content(Fixtures::file()), 'x');
+    }
+
+    /**
+     * Core 0.11: `ProxyUrlAwareStorageInterface`. A link minted outside the
+     * tenant's request needs the generator pinned to the file's tenant, and a
+     * decorator in front of the facade must not be where that capability
+     * ends. Over core's `Storage` — which has it — the decorator hands the
+     * call on: the returned facade is this decorator again, mints through the
+     * pinned generator, and still records dimensions; the original one is
+     * unchanged.
+     */
+    public function theProxyGeneratorIsPinnedThroughTheDecorator(): void
+    {
+        $shared = new SignedProxyUrlGenerator();
+        $pinned = new SignedProxyUrlGenerator();
+        $decorated = new ImageMetadataStorage($this->coreStorage($shared));
+
+        $forTenant = $decorated->withProxyUrls($pinned);
+        $file = $forTenant->add($this->upload(Png::header(320, 200) . 'rest of the file'));
+
+        Assert::instanceOf($forTenant, ImageMetadataStorage::class);
+        Assert::false($forTenant === $decorated);
+        Assert::same([$file->metadata['width'] ?? null, $file->metadata['height'] ?? null], [320, 200]);
+
+        Assert::notNull($forTenant->urlFor($file));
+        Assert::notNull($pinned->lastExpiresAt);
+        Assert::null($shared->lastExpiresAt);
+
+        // The decorator it was made from still mints through the shared one.
+        Assert::notNull($decorated->urlFor($file));
+        Assert::notNull($shared->lastExpiresAt);
+    }
+
+    /** Two decorators deep, the capability still reaches the facade. */
+    public function theCapabilitySurvivesAStackOfDecorators(): void
+    {
+        $shared = new SignedProxyUrlGenerator();
+        $pinned = new SignedProxyUrlGenerator();
+        $stack = new ImageMetadataStorage(new ImageMetadataStorage($this->coreStorage($shared)));
+
+        $forTenant = $stack->withProxyUrls($pinned);
+        $file = $forTenant->add($this->upload(Png::header(8, 4)));
+
+        Assert::notNull($forTenant->urlFor($file));
+        Assert::notNull($pinned->lastExpiresAt);
+        Assert::null($shared->lastExpiresAt);
+    }
+
+    /** Null leaves the facade behind with no proxy route at all. */
+    public function aNullGeneratorLeavesNoProxyRoute(): void
+    {
+        $decorated = new ImageMetadataStorage($this->coreStorage(new SignedProxyUrlGenerator()));
+        $file = $decorated->add($this->upload(Png::header(8, 4)));
+
+        Assert::null($decorated->withProxyUrls(null)->urlFor($file));
+    }
+
+    /**
+     * A wrapped facade that cannot change its generator is named — answering
+     * with the unpinned one would mint a link for the wrong tenant.
+     */
+    public function aFacadeThatCannotBePinnedIsRefusedByName(): void
+    {
+        $inner = $this->inner();
+
+        try {
+            $this->decorated($inner)->withProxyUrls(new SignedProxyUrlGenerator());
+            Assert::fail('a facade without the capability must be refused');
+        } catch (InvalidConfigException $e) {
+            Assert::same(
+                $e->getMessage(),
+                'withProxyUrls() needs the wrapped facade to implement ' . ProxyUrlAwareStorageInterface::class
+                . '; ' . $inner::class . ' cannot change its proxy URL generator',
+            );
+        }
+    }
+
+    public function itIsAProxyUrlAwareFacade(): void
+    {
+        Assert::instanceOf($this->decorated($this->inner()), ProxyUrlAwareStorageInterface::class);
+    }
+
+    /**
+     * Core's own facade over an in-memory store with no URLs of its own, so
+     * `urlFor()` can only answer through the proxy generator.
+     */
+    private function coreStorage(ProxyUrlGeneratorInterface $proxyUrls): Storage
+    {
+        return new Storage(
+            stores: new StoreRegistry([new InMemoryStore('memory', Fixtures::factory())]),
+            repository: new MemoryRepository(),
+            pathGenerator: new RandomPathGenerator(),
+            mimeTypeDetector: new FinfoMimeTypeDetector(),
+            idGenerator: new Uuid7IdGenerator(new StaticClock(Fixtures::now())),
+            policies: new PolicyRegistry(),
+            deliveryPolicies: new DeliveryPolicyRegistry(),
+            clock: new StaticClock(Fixtures::now()),
+            defaultUrlTtl: new DateInterval('PT1H'),
+            proxyUrls: $proxyUrls,
+        );
     }
 
     /**

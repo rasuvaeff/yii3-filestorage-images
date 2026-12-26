@@ -37,14 +37,14 @@ final readonly class GdImageProcessor implements ImageProcessorInterface
     ) {}
 
     #[Override]
-    public function supports(string $sourceMediaType, Format $output): bool
+    public function supports(string $sourceMediaType, Preset $preset): bool
     {
-        if (!\extension_loaded('gd')) {
+        if (!\extension_loaded('gd') || !TargetSize::handles($preset->fit)) {
             return false;
         }
 
         $sourceBit = $this->typeBit($sourceMediaType);
-        $outputBit = $this->typeBit($output->mediaType());
+        $outputBit = $this->typeBit($preset->format->mediaType());
 
         return $sourceBit !== null
             && $outputBit !== null
@@ -75,7 +75,7 @@ final readonly class GdImageProcessor implements ImageProcessorInterface
     #[Override]
     public function process(StreamInterface $source, string $sourceMediaType, Preset $preset): ProcessedImage
     {
-        if (!$this->supports($sourceMediaType, $preset->format)) {
+        if (!$this->supports($sourceMediaType, $preset)) {
             throw new UnsupportedSourceException(
                 "GD cannot process \"{$sourceMediaType}\" into \"{$preset->format->value}\"",
             );

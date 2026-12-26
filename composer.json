@@ -54,7 +54,7 @@
     "suggest": {
         "ext-gd": "Required by GdImageProcessor",
         "ext-imagick": "Required by ImagickImageProcessor",
-        "rasuvaeff/yii3-filestorage-web": "Signed proxy download URLs, and serving variant tokens (0.7+ on core ^0.10) through DerivativeResolverInterface — Derivatives::urlFor() falls back to these proxy URLs",
+        "rasuvaeff/yii3-filestorage-web": "The signed proxy route: Derivatives::urlFor() falls back to its URLs when the store has none of its own, and its download action serves a rendition through DerivativeResolverInterface",
         "yiisoft/mutex-file": "A mutex driver for the derivative generation lock"
     },
     "autoload": {
@@ -89,7 +89,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-master": "0.9.x-dev"
+            "dev-master": "0.11.x-dev"
         },
         "config-plugin": {
             "di": "di.php",

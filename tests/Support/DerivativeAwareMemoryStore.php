@@ -159,6 +159,6 @@ final class DerivativeAwareMemoryStore implements DerivativeAwareStoreInterface
 
     private function derivativeKey(File $file, DerivativeDescriptor $derivative): string
     {
-        return $this->layout->derivativePath($file, $derivative);
+        return $this->layout->derivativePath(new StoredObjectId($file->relativePath), $derivative);
     }
 }

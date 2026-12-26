@@ -21,6 +21,12 @@ use Rasuvaeff\Yii3FilestorageImages\Preset;
 final readonly class TargetSize
 {
     /**
+     * The fits this geometry computes. A list of what is implemented, so a
+     * case added to {@see Fit} later is not one of them until it is written.
+     */
+    private const array FITS = [Fit::Contain, Fit::Cover];
+
+    /**
      * @param int<1, max> $width Output canvas width.
      * @param int<1, max> $height Output canvas height.
      * @param int<0, max> $sourceX Crop window origin in source pixels.
@@ -38,14 +44,28 @@ final readonly class TargetSize
     ) {}
 
     /**
+     * Whether {@see calculate()} implements the fit — what the built-in
+     * processors answer `supports()` by.
+     */
+    public static function handles(Fit $fit): bool
+    {
+        return \in_array($fit, self::FITS, strict: true);
+    }
+
+    /**
+     * No fallback: a fit this does not implement is an error, never the
+     * geometry of another one (it used to be `contain` for anything that was
+     * not `cover`).
+     *
      * @param int<1, max> $sourceWidth
      * @param int<1, max> $sourceHeight
      */
     public static function calculate(int $sourceWidth, int $sourceHeight, Preset $preset): self
     {
-        return $preset->fit === Fit::Cover
-            ? self::cover($sourceWidth, $sourceHeight, $preset)
-            : self::contain($sourceWidth, $sourceHeight, $preset);
+        return match ($preset->fit) {
+            Fit::Cover => self::cover($sourceWidth, $sourceHeight, $preset),
+            Fit::Contain => self::contain($sourceWidth, $sourceHeight, $preset),
+        };
     }
 
     /**

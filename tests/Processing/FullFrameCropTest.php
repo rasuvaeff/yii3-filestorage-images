@@ -196,11 +196,10 @@ final class FullFrameCropTest
     }
 
     /**
-     * ImageMagick crops in the coordinates of the *page* — the GIF's logical
-     * screen — so "the whole frame" of a frame placed off the screen's origin
-     * is not a copy: it trims the frame by its offset (60x40 at +10+20 comes
-     * out 50x20). Such a frame stays on the cropping path; only a frame at
-     * the origin is left alone. Whichever it is, the rendition is the one the
+     * A frame that does not fill its logical screen is placed on it before
+     * anything else (`aGifFrameIsRenderedOnItsLogicalScreen`), so by the time
+     * the crop is reached the frame is the screen and sits at its origin.
+     * Whatever the frame's geometry was, the rendition is the one the
      * cropping pipeline made, and it carries no page geometry of its own.
      *
      * @param list<array{int, int, int, int}> $frames
@@ -243,8 +242,8 @@ final class FullFrameCropTest
             'image/png',
             self::preset(Format::Png, width: 40),
         ];
-        yield 'a GIF frame at the origin of a larger screen' => [
-            static fn(): string => ImagickSources::gif(600, 400, [[400, 300, 0, 0], [600, 400, 0, 0]]),
+        yield 'a GIF frame that fills its screen' => [
+            static fn(): string => ImagickSources::gif(400, 300, [[400, 300, 0, 0], [200, 100, 50, 50]]),
             'image/gif',
             self::preset(Format::Png, width: 40),
         ];
@@ -293,9 +292,14 @@ final class FullFrameCropTest
             'image/jpeg',
             self::preset(Format::Png, width: 40),
         ];
-        // 400x300 at +10+10: the crop trims it to 390x290, a copy of its own.
-        yield 'a GIF frame placed off the origin' => [
-            static fn(): string => ImagickSources::gif(600, 400, [[400, 300, 10, 10]]),
+        // The frame goes onto its 420x310 screen: the screen beside the frame.
+        yield 'a GIF frame placed off its screen\'s origin' => [
+            static fn(): string => ImagickSources::gif(420, 310, [[400, 300, 10, 10]]),
+            'image/gif',
+            self::preset(Format::Png, width: 40),
+        ];
+        yield 'a GIF frame smaller than its screen' => [
+            static fn(): string => ImagickSources::gif(420, 310, [[400, 300, 0, 0]]),
             'image/gif',
             self::preset(Format::Png, width: 40),
         ];
@@ -303,8 +307,9 @@ final class FullFrameCropTest
 
     /**
      * Where the frame really is copied — a crop to a smaller window, a turn,
-     * a mirror — the copy still counts against the memory budget: the same
-     * one and a half frames are refused, and three frames are enough.
+     * a mirror, a GIF frame placed on its screen — the copy still counts
+     * against the memory budget: the same one and a half frames are refused,
+     * and three frames are enough.
      *
      * @param \Closure(): string $source
      * @param non-empty-string $mediaType
