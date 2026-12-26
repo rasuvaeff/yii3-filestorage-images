@@ -72,7 +72,8 @@ does. Run `make test-images` whenever a processor changes.
   orientation is applied manually via `getImageOrientation()` +
   `flopImage()`/`rotateImage()`. Do not "simplify" it back.
 - The generation lock name is `filestorage-images:` + sha256 of the store name
-  + the rendition path from `layout()->derivativePath($file, $descriptor)`.
+  + the rendition path from
+  `layout()->derivativePath(new StoredObjectId($file->relativePath), $descriptor)`.
   Keyed by the *physical* rendition on purpose: deduplicated logical rows, and
   flat-layout rows whose originals differ only in extension, write one object
   and must share one lock. Never key it by `BlobId` + descriptor filename.
@@ -114,9 +115,10 @@ does. Run `make test-images` whenever a processor changes.
   everything, and that copy was the peak: 39.7 MP palette PNG 1239 → 647 MB,
   JPEG 941 → 502 MB. Skipped only when the window has the frame's size **and**
   the frame sits at its page's origin: ImageMagick crops in page coordinates,
-  so for a GIF frame placed off its logical screen's origin (or a PNG with
-  `oFFs`) the same geometry *trims* the frame by the offset (60x40 at +10+20
-  → 50x20) — that frame stays on the cropping path, or the rendition changes.
+  so for a frame placed off its page's origin the same geometry *trims* the
+  frame by the offset (60x40 at +10+20 → 50x20). Since 0.11 the processors do
+  not bring such a frame to the crop (next item); the check stays in the
+  helper.
   `FullFrameCropTest` compares every case, decoded pixel for pixel, with
   `tests/Support/CroppingReference` — a frozen copy of the pipeline that
   always crops; keep it a copy, never a call into `src`. Not skippable, each
@@ -127,6 +129,47 @@ does. Run `make test-images` whenever a processor changes.
   copy but is not bit-identical — it needs a preset version decision. The
   budget tests add `Imagick::getResource(MEMORY)` to the budget: the limit is
   the process total, and a failed test elsewhere may still hold pixels.
+- **A frame is the image before anything is cropped.** Right after the read
+  `ImagickImageProcessor` places a GIF frame on its logical screen
+  (`placeOnCanvas()`, transparent around it — what a browser shows; IM's
+  `coalesceImages()` would fill it with the background colour) and then drops
+  every page geometry with `setImagePage(0, 0, 0, 0)`. Two reasons, both
+  measured: `extentImage()` leaves a made-up page (100x80 came back as
+  167x160+17+33), and ImageMagick writes its virtual canvas into a PNG it
+  cropped (`caNv` chunk) and reads it back as a page no viewer shows. Until
+  0.11 either reached the crop and the frame was trimmed by the offset, then
+  stretched. GD renders a GIF frame alone, at the frame's size — libgd does
+  not expose the offset; keep the README row saying so.
+- **`supports()` takes the preset and has no fallback.** The built-in
+  processors answer by `TargetSize::handles($preset->fit)` — a *list* of the
+  fits implemented — plus the format the extension encodes;
+  `TargetSize::calculate()` is a `match` without a default. Adding a `Fit`
+  case fails `everyFitTheEnumHasIsImplemented` and psalm before it can render
+  as `contain`. Never add a `default`.
+- **Pixel stability is a promise** (README "What a preset version promises",
+  `Preset` docblock). Within a major version, do not change the pixels an
+  existing preset version renders unless it is a security or correctness fix;
+  such a change gets its own CHANGELOG bullet starting **Renditions:**; never
+  add code that regenerates or deletes stored renditions. Anything else that
+  moves pixels (filter, encoder options, operation order — see the
+  turn-after-resize note above) waits for a major. `FullFrameCropTest` and
+  `CroppingReference` are how "no pixel moved" is proved; a deliberate change
+  updates the reference in the same commit and says why.
+- **Lock waits are durations.** `lockTimeout` / `warmLockTimeout` are ISO 8601
+  strings in params and `?DateInterval` in the constructors (null = PT10S /
+  PT1M; never `new DateInterval()` as a promoted default — roave reports it
+  SKIPPED). `LockTimeout::seconds()` turns them into the whole seconds
+  `MutexInterface::acquire()` takes and refuses months, years, fractions and
+  inverted spans; `LockTimeout::fromParam()` is called at the top of
+  `config/di.php` so an integer left from before 0.11 stops the boot, by key.
+- **`filestorage:warm` follows the family's command contract** without using
+  core's `Command\Json` / `Command\Numbers` (core-internal): `--limit` is a
+  positive whole number (`InvalidOptionException`, exact message pinned);
+  `--format=json` prints one object with `ok`, `errors`, `files`,
+  `generated`, `existing`, `skipped`, `failed`, `nextCursor`, `log` — every
+  key, every time, including on a refusal and when the run dies (then the
+  object goes out before the rethrow). `errors` is for refusals and what
+  killed the run; a failed rendition is `failed` + a `log` line.
 - **ImageMagick's WebP coder ignores `[0]`** and decodes every frame
   (measured, pass 2 N2). An animated WebP is cut down to its first `ANMF`
   frame by `Processing\WebpFirstFrame` (container walk, no decoding) and
@@ -158,8 +201,11 @@ does. Run `make test-images` whenever a processor changes.
   cache is a miss / no-op (pass 2 N7). Key: `fsimg.failed.` + 48 hex of sha256
   of store, rendition path, `updatedAt`, content hash — 61 chars, PSR-16
   portable (≤ 64, no `:`, no `-`).
-- `filestorage:warm` sets `Last id` only after all presets of a file were
-  attempted (pass 2 N16).
+- `filestorage:warm` sets `Last id` — and `nextCursor.after` — only after all
+  presets of a file were attempted (pass 2 N16).
+- `ImageMetadataStorage` implements core's `ProxyUrlAwareStorageInterface` by
+  handing `withProxyUrls()` on; a new decorator of the facade must do the
+  same, or the tenant-pinned link ends at it.
 - `FlysystemStore` does not implement `DerivativeAwareStoreInterface` — keep
   every doc saying so (README EN/RU, llms.txt, SKILL.md; review 1.0 A6).
 - `ThrowWithPreviousExceptionRector` is skipped in `rector.php`: it adds

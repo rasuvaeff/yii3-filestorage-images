@@ -79,10 +79,15 @@ integration is exercised against it.
       => new ImageMetadataStorage($storage),
   ```
 
+  It implements core's `ProxyUrlAwareStorageInterface` by handing
+  `withProxyUrls()` to the facade it wraps, so the decorator is not where a
+  tenant-pinned link ends; over a facade that cannot change its generator
+  the call is an `InvalidConfigException` naming it.
+
 ## Requirements
 
 - PHP 8.3 – 8.6, `ext-dom`, `ext-libxml`
-- `rasuvaeff/yii3-filestorage` ^0.10
+- `rasuvaeff/yii3-filestorage` ^0.11
 - A processor extension: `ext-gd` and/or `ext-imagick` (Imagick is preferred
   when both are loaded — it applies EXIF orientation and handles more formats)
 - A `yiisoft/mutex` driver for the generation lock (e.g. `yiisoft/mutex-file`)
@@ -144,6 +149,29 @@ return [
 ];
 ```
 
+### What a preset version promises
+
+A rendition is made from three things: the original's bytes, the preset's
+options, and the code that renders them. The first two are in the object's
+name — `thumb-v2.webp` beside its original. The third is this package, and
+this is what it promises about itself:
+
+- **Within a major version, a release changes the pixels an existing preset
+  version renders only to fix a security problem or a rendering that was
+  wrong** — a frame trimmed, an orientation ignored. The changelog names every
+  such change. Anything else that would change pixels — another resampling
+  filter, other encoder settings — waits for a major version.
+- **A release never regenerates what is stored.** A rendition that exists is
+  served as it is, so after such a fix old and new renditions of one preset
+  version live side by side.
+- **To have everything rendered by the current code, bump the preset's
+  `version`.** New objects get a new name; the old ones stay until their file
+  is removed.
+
+The promise is about decoded pixels and about this package's code. Encoded
+bytes are not promised, and neither is what ImageMagick, libgd or their codecs
+do: upgrading those can change both.
+
 ### Generate and serve
 
 ```php
@@ -168,11 +196,11 @@ final readonly class AvatarPresenter
 
 | Method | What it does |
 |---|---|
-| `ensure(File $file, string $preset, ?int $lockTimeoutSeconds = null): bool` | Guarantees the rendition exists; generates under the stampede lock (waiting `lockTimeout`, or the given seconds). Returns `true` when this call generated it |
+| `ensure(File $file, string $preset, ?DateInterval $lockTimeout = null): bool` | Guarantees the rendition exists; generates under the stampede lock (waiting `lockTimeout`, or the given duration). Returns `true` when this call generated it |
 | `stream(File $file, string $preset): ?StreamInterface` | The rendition's bytes, generating first if needed |
-| `urlFor(File $file, string $preset, ?DateTimeImmutable $expiresAt = null): ?string` | Policy-gated URL: direct public → store-native temporary → signed proxy (`-web`) → `null`. Generates only for a store URL; still refuses what can never be generated (unsupported source, over the byte cap, a remembered failure) |
+| `urlFor(File $file, string $preset, ?DateTimeImmutable $expiresAt = null): ?string` | Policy-gated URL: direct public → store-native temporary → signed proxy (`-web`) → `null`. The store is handed the rendition's delivery options (its media type, and the disposition the group's delivery policy sets) for the temporary URL; one that cannot bind them answers null and the proxy is next. Generates only for a store URL; still refuses what can never be generated (unsupported source, over the byte cap, a remembered failure) |
 | `exists(File $file, string $preset): bool` | Pure probe, never generates |
-| `descriptor(string $preset): DerivativeDescriptor` | The physical identity (`thumb-v1.webp`) a store addresses the rendition by |
+| `descriptor(File $file, string $preset): DerivativeDescriptor` | The physical identity (`thumb-v1.webp`) a store addresses the rendition by. The file is part of core's contract; every preset names its own format, so today the answer is the same for every file |
 | `withProxyUrls(?ProxyUrlGeneratorInterface $proxyUrls): self` | The same facade minting proxy URLs through another generator — e.g. one pinned to a tenant with `-web`'s `forScope()` for URLs minted outside its request |
 
 The watermark recipe ships as an example (`examples/watermark-decorator.php`):
@@ -200,7 +228,7 @@ The facade implements core's `DerivativeResolverInterface` — that contract is
 what `yii3-filestorage-web`'s download action consumes to serve variant
 tokens, so installing both packages is the whole wiring: `urlFor()` starts
 returning signed proxy URLs for a private filesystem store, and those URLs
-resolve (`yii3-filestorage-web` 0.7+ on core ^0.10). `UnknownPresetException` extends core's
+resolve (`yii3-filestorage-web` on core ^0.11). `UnknownPresetException` extends core's
 `UnresolvableVariantException`, the "map it to 404" signal.
 
 Failure vocabulary: `UnknownPresetException` (not in the whitelist — map it to
@@ -222,11 +250,12 @@ the scope the bound generator reads from the *current* request. A URL minted
 in a queue job or a mail, for a tenant's file, needs a generator pinned to
 that tenant: `$derivatives->withProxyUrls($hmacGenerator->forScope($tenantId))`
 (`-web`'s `HmacProxyUrlGenerator::forScope()`) returns the same facade minting
-through it, and `Srcset::for()` over that facade does the same. Core's
-`Storage::urlFor()` has the same hook since core 0.10 —
-`$storage->withProxyUrls($hmacGenerator->forScope($tenantId))->urlFor($file)` on
-the concrete `Storage` (and `-db`'s `DeduplicatingStorage` 0.4+, not on
-`StorageInterface`); or enter the tenant's context (see `-web`'s README).
+through it, and `Srcset::for()` over that facade does the same. For
+originals the same hook is core's `ProxyUrlAwareStorageInterface` —
+`$storage->withProxyUrls($hmacGenerator->forScope($tenantId))->urlFor($file)`.
+Core's `Storage` implements it and a decorator hands the call on, as this
+package's `ImageMetadataStorage` does; it is not on `StorageInterface`. Or
+enter the tenant's context (see `-web`'s README).
 
 ### Failed generations are remembered
 
@@ -251,15 +280,21 @@ on read and a no-op on write, never the reason a rendition is not served.
 Keys are 61 characters of `[a-z0-9.]`, inside what PSR-16 guarantees. Without
 a bound cache nothing is remembered.
 
-A request waits `lockTimeout` (default 10 s) for another one's generation of
-the same rendition — it holds a worker meanwhile; `filestorage:warm` waits
-`warmLockTimeout` (default 60 s).
+A request waits `lockTimeout` (default `PT10S`) for another one's generation
+of the same rendition — it holds a worker meanwhile; `filestorage:warm` waits
+`warmLockTimeout` (default `PT1M`). Both are ISO 8601 durations in `params`,
+like `defaultUrlTtl` and `failureTtl`, and `DateInterval` in the constructors.
+The lock waits whole seconds, so a duration with months, years or a fraction
+of a second — or a negative one — is refused; an integer of seconds, the form
+before 0.11, stops the application when its configuration is built, with the
+key and the form to write (`"PT10S"` instead of `10`).
 
 ### Warm ahead of traffic
 
 ```bash
 filestorage:warm                       # every preset, every file, resumable
 filestorage:warm --preset=thumb --limit=1000 --after=<file-id>
+filestorage:warm --format=json         # one object on stdout
 ```
 
 Additive and idempotent — existing renditions are counted, not regenerated.
@@ -271,6 +306,23 @@ attempted, so a run that dies between one file's presets resumes at that
 file.
 Requires the backend to implement the core `MaintenanceRepositoryInterface`
 (the `-db` repository does).
+
+The command follows the family's contract. `--limit` (default 1000) is a
+positive whole number: `0` and anything that is not one end the command with
+`--limit must be a positive whole number, got "…"` before a rendition is
+touched — it used to be clamped to one file. When rows are left behind the
+limit, text mode adds `Stopped at --limit. Resume with --after=<id>`.
+`--format=json` prints one object and nothing else, with every key present
+whatever happened:
+
+| Key | Meaning |
+|---|---|
+| `ok` | The verdict: no refusal and no failed rendition |
+| `errors` | Why the command refused or could not finish — an unknown `--preset`, what killed the run. A rendition that failed is not here: it is counted in `failed` and named in `log` |
+| `files` | File rows walked |
+| `generated`, `existing`, `skipped`, `failed` | Renditions, as in the text summary |
+| `nextCursor` | `{"store": null, "after": "<file id>"}` — the options that resume the run — or `null` once the last row was seen. After a run that died it is the last file whose presets were all attempted |
+| `log` | The lines text mode would have printed |
 
 **Under tenancy it is a global walk.** With a `FileScopeProviderInterface`
 bound, `-db` refuses an unscoped `MaintenanceRepositoryInterface` unless the
@@ -314,7 +366,7 @@ polyglots at the cost of not preserving the uploaded bytes.
 | | GD | Imagick |
 |---|---|---|
 | EXIF auto-orientation | no — a sideways phone photo stays sideways | yes, before geometry |
-| Animated GIF | flattened to the first frame | first frame only — `[0]` is selected at read time, later frames are never decoded |
+| Animated GIF | flattened to the first frame, at the frame's own size | first frame only — `[0]` is selected at read time, later frames are never decoded. A frame that does not fill the logical screen is placed on it, transparent around it: the still a viewer sees |
 | Animated WebP | not decoded (libgd reads stills only) — `ProcessingFailedException` | first frame only — cut out of the container as a still before decoding (ImageMagick's WebP coder ignores `[0]`) |
 | Metadata in output | stripped by construction | stripped explicitly |
 | Format support | compile-time (`imagetypes()` is asked per call) | build-dependent (`queryFormats()` is asked per call) |
@@ -338,6 +390,19 @@ a threaded (ZTS) runtime — FrankenPHP, a threaded RoadRunner plugin — the
 narrowing is skipped, rather than let one thread's read refuse another's; the
 first-frame selection and the ping guards still apply. Animated AVIF
 sequences are untested.
+
+### A processor of your own
+
+`ImageProcessorInterface` has two methods: `supports(string $sourceMediaType,
+Preset $preset): bool` and `process()`. `supports()` is asked about the whole
+preset, not its format alone, and **answers false for a fit, a format or any
+other option the processor does not implement**. There is no fallback to the
+nearest thing it can do: a `cover` preset rendered as `contain` is another
+image under the right name, stored and served from then on. False lets the
+composite hand the source to the next processor; with none left the facade
+refuses the file as an unsupported source. The built-in processors answer by
+`TargetSize::handles($preset->fit)` and by what the loaded extension encodes;
+`TargetSize::calculate()` has no default branch either.
 
 ### Memory
 
