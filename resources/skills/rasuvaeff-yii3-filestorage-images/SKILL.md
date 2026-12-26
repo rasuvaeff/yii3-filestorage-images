@@ -40,7 +40,9 @@ capability. Namespace `Rasuvaeff\Yii3FilestorageImages\`. Full API reference:
    bytes: ImageMagick holds 8–20 bytes per pixel outside `memory_limit`, twice
    during a turn by EXIF orientation or a crop to a smaller window (a crop to
    the whole frame is skipped — `ImagickCrop`; never for a frame off its
-   page's origin). `maxImagickMemoryBytes` (default 768 MiB) is held from
+   page's origin — a GIF frame is placed on its logical screen and any other
+   page geometry dropped right after the read).
+   `maxImagickMemoryBytes` (default 768 MiB) is held from
    the read to the encode — never put it back after the read, and never rely
    on IM's `memory` limit alone (past it IM spills to disk; the budget closes
    an unbounded `disk` too). Size the worker as budget + `memory_limit`.
@@ -57,6 +59,14 @@ capability. Namespace `Rasuvaeff\Yii3FilestorageImages\`. Full API reference:
    and element caps) throws instead of best-effort. Sanitized SVG still ships
    as attachment unless served from a cookie-less asset origin.
 
+6. **No fallback, and stable pixels.** `ImageProcessorInterface::supports()`
+   takes the whole `Preset` and answers false for a fit, format or option the
+   processor does not implement — never render the nearest thing under the
+   asked name. Within a major version the pixels of an existing preset
+   version change only for a security or correctness fix, named in the
+   changelog; stored renditions are never regenerated — bump the preset
+   `version` to re-render.
+
 ## Wiring the application owns
 
 - `Yiisoft\Mutex\MutexFactoryInterface` — the generation-lock driver.
@@ -64,6 +74,10 @@ capability. Namespace `Rasuvaeff\Yii3FilestorageImages\`. Full API reference:
   (core `FileSystemStore`/`PublicFileSystemStore` qualify; `FlysystemStore`
   does not — every rendition on S3 fails, `-web` answers 404);
   URL results additionally need `DerivativeUrlProviderInterface`.
+- `lockTimeout` / `warmLockTimeout` are ISO 8601 durations (`PT10S`,
+  `PT1M`), whole seconds only; an integer is refused when the configuration
+  is built. `filestorage:warm --limit` is a positive whole number, and
+  `--format=json` prints `ok`, `errors`, the counts, `nextCursor`, `log`.
 - `filestorage:warm` needs `MaintenanceRepositoryInterface` (the `-db`
   repository). Under tenancy `-db` grants it only with `globalMaintenanceAccess`,
   and then warm walks every tenant — console config only.

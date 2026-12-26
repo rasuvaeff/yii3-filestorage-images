@@ -7,7 +7,6 @@ namespace Rasuvaeff\Yii3FilestorageImages\Processing;
 use Psr\Http\Message\StreamInterface;
 use Rasuvaeff\Yii3FilestorageImages\Exception\ProcessingFailedException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
-use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 
 /**
@@ -26,15 +25,26 @@ use Rasuvaeff\Yii3FilestorageImages\Preset;
 interface ImageProcessorInterface
 {
     /**
-     * Whether this processor can decode the source type and encode the output
-     * format *right now* — availability is a property of the runtime (which
-     * extensions are loaded, what they were compiled with), so the answer is
-     * asked, never assumed.
+     * Whether this processor can decode the source type and render *this
+     * preset* from it *right now* — availability is a property of the runtime
+     * (which extensions are loaded, what they were compiled with), so the
+     * answer is asked, never assumed.
+     *
+     * The whole preset is asked about, not only its format: a processor
+     * answers false for a fit, a format or any other option it does not
+     * implement. There is no fallback to the nearest thing it can do — a
+     * `cover` preset rendered as `contain` is a different image under the
+     * right name, stored and served from then on. False lets a composite hand
+     * the source to another processor, and with none left the facade refuses
+     * it as an unsupported source. An implementation that predates a new
+     * {@see \Rasuvaeff\Yii3FilestorageImages\Fit} case, or a new preset
+     * option, therefore has to list what it implements rather than exclude
+     * what it does not.
      *
      * @param non-empty-string $sourceMediaType Authoritative detected type,
      *        never the client hint.
      */
-    public function supports(string $sourceMediaType, Format $output): bool;
+    public function supports(string $sourceMediaType, Preset $preset): bool;
 
     /**
      * @param non-empty-string $sourceMediaType

@@ -104,7 +104,7 @@ echo 'second ensure:  generated=' . var_export($derivatives->ensure($file, 'thum
 
 $stream = $derivatives->stream($file, 'thumb');
 $info = getimagesizefromstring((string) $stream);
-echo 'rendition:      ' . $derivatives->descriptor('thumb')->fileName()
+echo 'rendition:      ' . $derivatives->descriptor($file, 'thumb')->fileName()
     . " {$info[0]}x{$info[1]} {$info['mime']}\n";
 echo 'on disk:        ' . implode(', ', array_map(
     basename(...),

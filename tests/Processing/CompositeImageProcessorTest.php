@@ -29,13 +29,15 @@ final class CompositeImageProcessorTest
         $composite = new CompositeImageProcessor([$refusing, $accepting]);
         $preset = new Preset(name: 'thumb', format: Format::Webp, width: 10);
 
-        Assert::true($composite->supports('image/png', Format::Webp));
+        Assert::true($composite->supports('image/png', $preset));
 
         $composite->process((new Psr17Factory())->createStream('bytes'), 'image/png', $preset);
 
         // The composite consults the first processor twice: once for the
-        // explicit supports() probe and once more to route process().
-        verify(fn() => $refusing->supports('image/png', Format::Webp), times: 2);
+        // explicit supports() probe and once more to route process() — and
+        // asks about the whole preset, not its format.
+        verify(fn() => $refusing->supports('image/png', $preset), times: 2);
+        verify(fn() => $accepting->supports('image/png', $preset), times: 2);
         verify(fn() => $refusing->process(Arg::any(), Arg::any(), Arg::any()), never: true);
         verify(fn() => $accepting->process(Arg::any(), 'image/png', $preset), times: 1);
     }
@@ -44,7 +46,7 @@ final class CompositeImageProcessorTest
     {
         $composite = new CompositeImageProcessor([Doubles::processor(supports: false)]);
 
-        Assert::false($composite->supports('image/png', Format::Webp));
+        Assert::false($composite->supports('image/png', new Preset(name: 'thumb', format: Format::Webp, width: 10)));
     }
 
     public function namesTheImpossiblePairWhenProcessorsExist(): void
@@ -52,7 +54,7 @@ final class CompositeImageProcessorTest
         $composite = new CompositeImageProcessor([Doubles::processor(supports: false)]);
 
         Expect::exception(UnsupportedSourceException::class)
-            ->withMessageContaining('"image/png" into "webp"');
+            ->withMessageContaining('"image/png" into preset "thumb" (webp, contain)');
 
         $composite->process(
             (new Psr17Factory())->createStream('bytes'),
@@ -81,7 +83,7 @@ final class CompositeImageProcessorTest
         // with neither extension the composite supports nothing, with either
         // one PNG→WebP — every distribution of both builds them in.
         Assert::same(
-            $composite->supports('image/png', Format::Webp),
+            $composite->supports('image/png', new Preset(name: 'thumb', format: Format::Webp, width: 10)),
             \extension_loaded('imagick') || \extension_loaded('gd'),
         );
     }

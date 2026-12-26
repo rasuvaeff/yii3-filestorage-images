@@ -19,11 +19,12 @@ use ImagickException;
  * the same size, the same pixels.
  *
  * It is a copy only for a frame at the origin of its page. ImageMagick crops
- * in page coordinates, so for a frame placed off the origin — a GIF frame
- * inside its logical screen, a PNG with an `oFFs` chunk — the same geometry
- * trims the frame by its offset (60x40 at +10+20 comes out 50x20). Leaving
- * the crop out there would change the rendition, so such a frame is cropped
- * as it always was.
+ * in page coordinates, so for a frame placed off the origin the same geometry
+ * trims the frame by its offset (60x40 at +10+20 comes out 50x20) — there the
+ * crop is not a no-op and is made. The processors no longer bring such a
+ * frame here: a GIF frame is placed on its logical screen and any other page
+ * geometry is dropped before the crop. The check stays for a caller that has
+ * not done so.
  *
  * @internal
  */

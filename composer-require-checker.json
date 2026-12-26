@@ -29,6 +29,7 @@
         "Core",
         "date",
         "hash",
+        "json",
         "pcre",
         "Phar",
         "random",

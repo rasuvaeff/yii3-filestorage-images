@@ -50,11 +50,14 @@ final class MemoryMaintenanceRepository implements MaintenanceRepositoryInterfac
     }
 
     #[Override]
-    public function files(?string $afterId = null, int $limit = 1000): iterable
+    public function files(?string $afterId = null, int $limit = 1000, ?array $groupNames = null): iterable
     {
         $emitted = 0;
         foreach ($this->files as $id => $file) {
             if ($afterId !== null && $id <= $afterId) {
+                continue;
+            }
+            if ($groupNames !== null && !\in_array($file->groupName, $groupNames, strict: true)) {
                 continue;
             }
             if ($emitted >= $limit) {

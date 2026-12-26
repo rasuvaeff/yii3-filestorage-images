@@ -8,7 +8,6 @@ use Override;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
-use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 
 /**
@@ -81,10 +80,10 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
     }
 
     #[Override]
-    public function supports(string $sourceMediaType, Format $output): bool
+    public function supports(string $sourceMediaType, Preset $preset): bool
     {
         foreach ($this->processors as $processor) {
-            if ($processor->supports($sourceMediaType, $output)) {
+            if ($processor->supports($sourceMediaType, $preset)) {
                 return true;
             }
         }
@@ -96,7 +95,7 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
     public function process(StreamInterface $source, string $sourceMediaType, Preset $preset): ProcessedImage
     {
         foreach ($this->processors as $processor) {
-            if ($processor->supports($sourceMediaType, $preset->format)) {
+            if ($processor->supports($sourceMediaType, $preset)) {
                 return $processor->process($source, $sourceMediaType, $preset);
             }
         }
@@ -104,7 +103,8 @@ final readonly class CompositeImageProcessor implements ImageProcessorInterface
         throw new UnsupportedSourceException(
             $this->processors === []
                 ? 'No image processor is available — load ext-imagick or ext-gd'
-                : "No available image processor can turn \"{$sourceMediaType}\" into \"{$preset->format->value}\"",
+                : "No available image processor can turn \"{$sourceMediaType}\" into preset \"{$preset->name}\""
+                    . " ({$preset->format->value}, {$preset->fit->value})",
         );
     }
 }

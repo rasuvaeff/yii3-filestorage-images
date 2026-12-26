@@ -9,10 +9,12 @@ use Override;
 use Psr\Http\Message\StreamInterface;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Path\PathGeneratorInterface;
+use Rasuvaeff\Yii3Filestorage\Policy\DeliveryOptions;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeDescriptor;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeObject;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeUrlProviderInterface;
 use Rasuvaeff\Yii3Filestorage\Store\Layout\ObjectLayoutInterface;
+use Rasuvaeff\Yii3Filestorage\Store\StoredObjectId;
 use Rasuvaeff\Yii3Filestorage\Store\StoreResult;
 use Rasuvaeff\Yii3Filestorage\Upload;
 
@@ -34,7 +36,10 @@ final readonly class DerivativeUrlMemoryStore implements DerivativeUrlProviderIn
     public function publicDerivativeUrl(File $file, DerivativeDescriptor $derivative): ?string
     {
         return $this->publicUrls
-            ? 'https://cdn.example.test/' . $this->layout()->derivativePath($file, $derivative)
+            ? 'https://cdn.example.test/' . $this->layout()->derivativePath(
+                new StoredObjectId($file->relativePath),
+                $derivative,
+            )
             : null;
     }
 
@@ -43,9 +48,14 @@ final readonly class DerivativeUrlMemoryStore implements DerivativeUrlProviderIn
         File $file,
         DerivativeDescriptor $derivative,
         DateTimeImmutable $expiresAt,
+        DeliveryOptions $options,
     ): ?string {
+        // What the URL was asked to carry is written into it, so a test reads
+        // the delivery options the facade passed off the URL it got back.
         return $this->temporaryUrls
             ? "https://signed.example.test/{$derivative->fileName()}?expires={$expiresAt->getTimestamp()}"
+                . "&type={$options->responseMediaType}"
+                . '&disposition=' . ($options->forceDownload ? 'attachment' : 'inline')
             : null;
     }
 

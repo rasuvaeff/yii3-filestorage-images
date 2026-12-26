@@ -12,6 +12,7 @@ use Rasuvaeff\Yii3Filestorage\Store\StoreRegistry;
 use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlGeneratorInterface;
 use Rasuvaeff\Yii3FilestorageImages\Command\WarmCommand;
 use Rasuvaeff\Yii3FilestorageImages\Derivatives;
+use Rasuvaeff\Yii3FilestorageImages\LockTimeout;
 use Rasuvaeff\Yii3FilestorageImages\PresetRegistry;
 use Rasuvaeff\Yii3FilestorageImages\Processing\CompositeImageProcessor;
 use Rasuvaeff\Yii3FilestorageImages\Processing\ImageProcessorInterface;
@@ -20,6 +21,15 @@ use Rasuvaeff\Yii3FilestorageImages\Svg\SvgSanitizerInterface;
 use Yiisoft\Mutex\MutexFactoryInterface;
 
 /** @var array $params */
+
+// Read here, not inside the factories: an integer of seconds left over from
+// before 0.11 has to stop the application when its configuration is built,
+// not the first request that needs a thumbnail.
+$lockTimeout = LockTimeout::fromParam($params['rasuvaeff/yii3-filestorage-images']['lockTimeout'], 'lockTimeout');
+$warmLockTimeout = LockTimeout::fromParam(
+    $params['rasuvaeff/yii3-filestorage-images']['warmLockTimeout'],
+    'warmLockTimeout',
+);
 
 // This package binds only its own services. It deliberately does NOT bind
 // MutexFactoryInterface: the generation lock needs a driver that matches the
@@ -64,7 +74,7 @@ return [
         deliveryPolicies: $deliveryPolicies,
         clock: $clock,
         defaultUrlTtl: new DateInterval($params['rasuvaeff/yii3-filestorage-images']['defaultUrlTtl']),
-        lockTimeoutSeconds: $params['rasuvaeff/yii3-filestorage-images']['lockTimeout'],
+        lockTimeout: $lockTimeout,
         maxSourceBytes: $params['rasuvaeff/yii3-filestorage-images']['maxSourceBytes'],
         // Null without yii3-filestorage-web, the signed proxy route when it
         // is installed and binds the generator — the container resolves the
@@ -87,6 +97,6 @@ return [
         derivatives: $derivatives,
         presets: $presets,
         repository: $repository,
-        lockTimeoutSeconds: $params['rasuvaeff/yii3-filestorage-images']['warmLockTimeout'],
+        lockTimeout: $warmLockTimeout,
     ),
 ];

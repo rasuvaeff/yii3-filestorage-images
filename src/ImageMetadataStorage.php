@@ -7,10 +7,13 @@ namespace Rasuvaeff\Yii3FilestorageImages;
 use DateTimeImmutable;
 use Override;
 use Psr\Http\Message\StreamInterface;
+use Rasuvaeff\Yii3Filestorage\Exception\InvalidConfigException;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Policy\UploadPolicy;
 use Rasuvaeff\Yii3Filestorage\StorageInterface;
 use Rasuvaeff\Yii3Filestorage\Upload;
+use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlAwareStorageInterface;
+use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlGeneratorInterface;
 
 /**
  * Records image dimensions into the file's metadata at upload time.
@@ -25,13 +28,39 @@ use Rasuvaeff\Yii3Filestorage\Upload;
  * parses headers only), and anything it cannot establish is simply not
  * recorded — a decorator must not make uploads fail that the policy accepted.
  *
+ * It keeps the wrapped facade's proxy URL capability
+ * ({@see ProxyUrlAwareStorageInterface}): {@see withProxyUrls()} hands the
+ * call on, so a stack of decorators can still be pinned to a tenant.
+ *
  * @api
  */
-final readonly class ImageMetadataStorage implements StorageInterface
+final readonly class ImageMetadataStorage implements ProxyUrlAwareStorageInterface
 {
     public function __construct(
         private StorageInterface $storage,
     ) {}
+
+    /**
+     * This decorator over the wrapped facade with another proxy URL
+     * generator; this instance is unchanged.
+     *
+     * @throws InvalidConfigException When the wrapped facade is not a
+     *         {@see ProxyUrlAwareStorageInterface}: it cannot change its
+     *         generator, and answering with the unpinned one would mint links
+     *         for the wrong tenant — so it is refused by name instead.
+     */
+    #[Override]
+    public function withProxyUrls(?ProxyUrlGeneratorInterface $proxyUrls): self
+    {
+        if (!$this->storage instanceof ProxyUrlAwareStorageInterface) {
+            throw new InvalidConfigException(
+                'withProxyUrls() needs the wrapped facade to implement ' . ProxyUrlAwareStorageInterface::class
+                . '; ' . $this->storage::class . ' cannot change its proxy URL generator',
+            );
+        }
+
+        return new self($this->storage->withProxyUrls($proxyUrls));
+    }
 
     /**
      * @param non-empty-string|null $groupName

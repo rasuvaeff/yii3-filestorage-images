@@ -17,6 +17,7 @@ use Rasuvaeff\Yii3Filestorage\Store\DerivativeAwareStoreInterface;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeDescriptor;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeResolverInterface;
 use Rasuvaeff\Yii3Filestorage\Store\DerivativeUrlProviderInterface;
+use Rasuvaeff\Yii3Filestorage\Store\StoredObjectId;
 use Rasuvaeff\Yii3Filestorage\Store\StoreRegistry;
 use Rasuvaeff\Yii3Filestorage\Url\ProxyUrlGeneratorInterface;
 use Rasuvaeff\Yii3FilestorageImages\Exception\DerivativeGenerationException;
@@ -61,11 +62,18 @@ use Yiisoft\Mutex\MutexFactoryInterface;
  */
 final readonly class Derivatives implements DerivativeResolverInterface
 {
+    private DateInterval $lockTimeout;
+
+    /** @var int<0, max> */
+    private int $lockSeconds;
+
     /**
-     * @param int<0, max> $lockTimeoutSeconds How long a second requester waits
+     * @param DateInterval|null $lockTimeout How long a second requester waits
      *        for the first one's generation before giving up — a request
      *        holds a worker for that long, so keep it short; `ensure()` takes
-     *        a longer wait for batch work (`filestorage:warm`).
+     *        a longer wait for batch work (`filestorage:warm`). Null is ten
+     *        seconds. The mutex waits whole seconds: an interval with months,
+     *        years or a fraction of a second, or a negative one, is refused.
      * @param int<0, max> $maxSourceBytes Refuse to process originals over this
      *        size; zero means no cap. Checked against the stored row's size —
      *        the processors re-enforce their own byte cap while reading, so a
@@ -79,6 +87,9 @@ final readonly class Derivatives implements DerivativeResolverInterface
      *        remembered; null remembers nothing.
      * @param DateInterval $failureTtl How long a remembered failure stands
      *        before the next request tries again.
+     *
+     * @throws \InvalidArgumentException When `$lockTimeout` is not a whole,
+     *         non-negative number of seconds.
      */
     public function __construct(
         private StoreRegistry $stores,
@@ -88,12 +99,15 @@ final readonly class Derivatives implements DerivativeResolverInterface
         private DeliveryPolicyRegistry $deliveryPolicies,
         private ClockInterface $clock,
         private DateInterval $defaultUrlTtl = new DateInterval('PT1H'),
-        private int $lockTimeoutSeconds = 10,
+        ?DateInterval $lockTimeout = null,
         private int $maxSourceBytes = 67_108_864,
         private ?ProxyUrlGeneratorInterface $proxyUrls = null,
         private ?CacheInterface $failures = null,
         private DateInterval $failureTtl = new DateInterval('PT5M'),
-    ) {}
+    ) {
+        $this->lockTimeout = $lockTimeout ?? new DateInterval('PT10S');
+        $this->lockSeconds = LockTimeout::seconds($this->lockTimeout, 'lockTimeout');
+    }
 
     /**
      * The same facade minting proxy URLs through another generator. The
@@ -113,7 +127,7 @@ final readonly class Derivatives implements DerivativeResolverInterface
             deliveryPolicies: $this->deliveryPolicies,
             clock: $this->clock,
             defaultUrlTtl: $this->defaultUrlTtl,
-            lockTimeoutSeconds: $this->lockTimeoutSeconds,
+            lockTimeout: $this->lockTimeout,
             maxSourceBytes: $this->maxSourceBytes,
             proxyUrls: $proxyUrls,
             failures: $this->failures,
@@ -122,15 +136,20 @@ final readonly class Derivatives implements DerivativeResolverInterface
     }
 
     /**
-     * The physical identity a preset name resolves to. What `-web` and the
-     * stores address a rendition by; application code rarely needs it.
+     * The physical identity a preset name resolves to for a file. What `-web`
+     * and the stores address a rendition by; application code rarely needs it.
+     *
+     * The file is part of the contract, not of today's answer: every preset
+     * names its own format, so the descriptor is the same for every file. A
+     * preset that keeps its source's format would answer by the file — the
+     * core contract takes it so that such a preset is not a breaking change.
      *
      * @param non-empty-string $presetName
      *
      * @throws UnknownPresetException
      */
     #[Override]
-    public function descriptor(string $presetName): DerivativeDescriptor
+    public function descriptor(File $file, string $presetName): DerivativeDescriptor
     {
         return $this->presets->get($presetName)->descriptor();
     }
@@ -156,8 +175,9 @@ final readonly class Derivatives implements DerivativeResolverInterface
      * if it does not.
      *
      * @param non-empty-string $presetName
-     * @param int<0, max>|null $lockTimeoutSeconds Overrides the facade's wait
-     *        for another requester's generation — batch work can afford more.
+     * @param DateInterval|null $lockTimeout Overrides the facade's wait for
+     *        another requester's generation — batch work can afford more.
+     *        The same rule as the constructor's: whole seconds, not negative.
      *
      * @return bool True when this call generated the object, false when it
      *         already existed — `filestorage:warm` reports the difference.
@@ -172,7 +192,7 @@ final readonly class Derivatives implements DerivativeResolverInterface
      *         output was over the preset's cap (remembered; the store's
      *         `SizeLimitExceededException` is its `getPrevious()`).
      */
-    public function ensure(File $file, string $presetName, ?int $lockTimeoutSeconds = null): bool
+    public function ensure(File $file, string $presetName, ?DateInterval $lockTimeout = null): bool
     {
         $descriptor = $this->presets->get($presetName)->descriptor();
         if ($this->derivativeStore($file)->hasDerivative($file, $descriptor)) {
@@ -186,7 +206,9 @@ final readonly class Derivatives implements DerivativeResolverInterface
         $failureKey = $this->failureKey($store, $file, $descriptor);
         $this->rethrowRemembered($failureKey);
 
-        $wait = $lockTimeoutSeconds ?? $this->lockTimeoutSeconds;
+        $wait = $lockTimeout instanceof DateInterval
+            ? LockTimeout::seconds($lockTimeout, 'lockTimeout')
+            : $this->lockSeconds;
         $mutex = $this->mutexes->create($this->lockName($store, $file, $descriptor));
         if (!$mutex->acquire($wait)) {
             // Losing the lock usually means winning the race: whoever held it
@@ -307,7 +329,16 @@ final readonly class Derivatives implements DerivativeResolverInterface
                 }
             }
 
-            $temporary = $store->temporaryDerivativeUrl($file, $descriptor, $expires);
+            // What the URL has to carry — the rendition's media type and
+            // disposition under the group's policy — as for an original. A
+            // store that cannot bind them answers null and the rendition
+            // goes through the proxy below.
+            $temporary = $store->temporaryDerivativeUrl(
+                $file,
+                $descriptor,
+                $expires,
+                $this->deliveryPolicies->optionsForVariant($file, $descriptor),
+            );
             if ($temporary !== null) {
                 return $temporary;
             }
@@ -343,9 +374,10 @@ final readonly class Derivatives implements DerivativeResolverInterface
             ?? throw new UnsupportedSourceException(
                 "File \"{$file->id}\" has no detected media type to process from",
             );
-        if (!$this->processor->supports($sourceMediaType, $preset->format)) {
+        if (!$this->processor->supports($sourceMediaType, $preset)) {
             throw new UnsupportedSourceException(
-                "No available processor turns \"{$sourceMediaType}\" into \"{$preset->format->value}\"",
+                "No available processor turns \"{$sourceMediaType}\" into preset \"{$preset->name}\""
+                . " ({$preset->format->value}, {$preset->fit->value})",
             );
         }
         if ($this->maxSourceBytes > 0 && $file->size > $this->maxSourceBytes) {
@@ -374,7 +406,7 @@ final readonly class Derivatives implements DerivativeResolverInterface
         // of the hash.
         return 'fsimg.failed.' . substr(hash('sha256', implode("\0", [
             $file->storeName,
-            $store->layout()->derivativePath($file, $descriptor),
+            $store->layout()->derivativePath(new StoredObjectId($file->relativePath), $descriptor),
             $file->updatedAt->format('U.u'),
             $file->contentHash ?? '',
         ])), 0, 48);
@@ -469,7 +501,10 @@ final readonly class Derivatives implements DerivativeResolverInterface
         // anything else sharing the mutex backend.
         return 'filestorage-images:' . hash(
             'sha256',
-            $file->storeName . ':' . $store->layout()->derivativePath($file, $descriptor),
+            $file->storeName . ':' . $store->layout()->derivativePath(
+                new StoredObjectId($file->relativePath),
+                $descriptor,
+            ),
         );
     }
 }

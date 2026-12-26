@@ -58,11 +58,33 @@ final class PdfPreviewProcessorTest
         Assert::same($encoded['mime'] ?? null, 'image/webp');
     }
 
+    /**
+     * `supports()` is asked about the whole preset, and answers for its fit
+     * as well as its format: both fits the package has are implemented here.
+     */
+    public function bothFitsAreSupported(): void
+    {
+        if (!$this->available()) {
+            throw new SkipTest('the imagick PDF delegate is not available');
+        }
+
+        $processor = $this->processor();
+
+        Assert::true($processor->supports('application/pdf', new Preset(name: 'box', format: Format::Png, width: 10, height: 10)));
+        Assert::true($processor->supports('application/pdf', new Preset(
+            name: 'box',
+            format: Format::Png,
+            width: 10,
+            height: 10,
+            fit: Fit::Cover,
+        )));
+    }
+
     public function refusesOtherSources(): void
     {
         $processor = $this->processor();
 
-        Assert::false($processor->supports('image/png', Format::Webp));
+        Assert::false($processor->supports('image/png', new Preset(name: 'thumb', format: Format::Webp, width: 10)));
 
         Expect::exception(UnsupportedSourceException::class)->withMessageContaining('cannot process');
 

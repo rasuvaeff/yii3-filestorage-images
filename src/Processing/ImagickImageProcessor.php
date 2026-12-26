@@ -11,7 +11,6 @@ use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Rasuvaeff\Yii3FilestorageImages\Exception\ProcessingFailedException;
 use Rasuvaeff\Yii3FilestorageImages\Exception\UnsupportedSourceException;
-use Rasuvaeff\Yii3FilestorageImages\Format;
 use Rasuvaeff\Yii3FilestorageImages\Preset;
 
 /**
@@ -57,14 +56,14 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
     ) {}
 
     #[Override]
-    public function supports(string $sourceMediaType, Format $output): bool
+    public function supports(string $sourceMediaType, Preset $preset): bool
     {
-        if (!\extension_loaded('imagick')) {
+        if (!\extension_loaded('imagick') || !TargetSize::handles($preset->fit)) {
             return false;
         }
 
         $source = self::FORMATS[$sourceMediaType] ?? null;
-        $target = self::FORMATS[$output->mediaType()] ?? null;
+        $target = self::FORMATS[$preset->format->mediaType()] ?? null;
 
         return $source !== null
             && $target !== null
@@ -75,7 +74,7 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
     #[Override]
     public function process(StreamInterface $source, string $sourceMediaType, Preset $preset): ProcessedImage
     {
-        if (!$this->supports($sourceMediaType, $preset->format)) {
+        if (!$this->supports($sourceMediaType, $preset)) {
             throw new UnsupportedSourceException(
                 "Imagick cannot process \"{$sourceMediaType}\" into \"{$preset->format->value}\"",
             );
@@ -115,8 +114,27 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
             try {
                 $this->read($image, $bytes, $selector, $frameWidth, $frameHeight);
                 if ($webpFrame instanceof \Rasuvaeff\Yii3FilestorageImages\Processing\WebpFirstFrame) {
-                    $this->placeOnCanvas($image, $webpFrame);
+                    $this->placeOnCanvas(
+                        $image,
+                        $webpFrame->canvasWidth,
+                        $webpFrame->canvasHeight,
+                        $webpFrame->x,
+                        $webpFrame->y,
+                    );
+                } elseif ($sourceMediaType === 'image/gif') {
+                    // A GIF frame's page is the logical screen and its place
+                    // on it. It used to reach the crop as it was, and the
+                    // crop — made in page coordinates — trimmed the frame by
+                    // its offset before it was stretched to the size of the
+                    // whole one (60x40 at +10+20 rendered from 50x20).
+                    $page = $image->getImagePage();
+                    $this->placeOnCanvas($image, $page['width'], $page['height'], $page['x'], $page['y']);
                 }
+                // From here the frame is the image. Whatever page geometry is
+                // left — the one `extentImage()` makes up, or the virtual
+                // canvas ImageMagick itself writes into a PNG it cropped,
+                // which no viewer shows — would only shift the crop.
+                $image->setImagePage(0, 0, 0, 0);
 
                 // Orient first, then measure: rotation swaps width and height,
                 // and the geometry has to see the image the viewer will.
@@ -269,19 +287,22 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
     /**
      * A first frame smaller than the animation's canvas is placed where the
      * animation shows it, on a transparent canvas — the still a viewer sees
-     * before the second frame. The canvas was already measured against the
-     * pixel cap by the header guard.
+     * before the second frame (a browser leaves the rest of a GIF's screen
+     * transparent, whatever background colour the file names). The canvas
+     * was already measured against the pixel cap: by the header guard, and
+     * for a GIF by the ping as well. (A GIF that declares no screen never
+     * gets here: the header guard cannot establish its dimensions.)
      *
      * @throws ImagickException
      */
-    private function placeOnCanvas(Imagick $image, WebpFirstFrame $frame): void
+    private function placeOnCanvas(Imagick $image, int $canvasWidth, int $canvasHeight, int $x, int $y): void
     {
-        if ($image->getImageWidth() === $frame->canvasWidth && $image->getImageHeight() === $frame->canvasHeight) {
+        if ($image->getImageWidth() === $canvasWidth && $image->getImageHeight() === $canvasHeight) {
             return;
         }
 
         $image->setImageBackgroundColor('transparent');
-        $image->extentImage($frame->canvasWidth, $frame->canvasHeight, -$frame->x, -$frame->y);
+        $image->extentImage($canvasWidth, $canvasHeight, -$x, -$y);
     }
 
     /**

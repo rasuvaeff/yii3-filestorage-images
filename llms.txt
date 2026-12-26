@@ -15,16 +15,19 @@ The file's store must implement the core
 `Rasuvaeff\Yii3Filestorage\Store\DerivativeAwareStoreInterface`: core's
 `FileSystemStore`/`PublicFileSystemStore` do; `FlysystemStore` (`-flysystem`,
 S3) does NOT — every rendition there is `DerivativeGenerationException`
-(404 in `-web`). Requires `rasuvaeff/yii3-filestorage` ^0.10. Optional: bind a
+(404 in `-web`). Requires `rasuvaeff/yii3-filestorage` ^0.11. Optional: bind a
 PSR-16 `Psr\SimpleCache\CacheInterface` to remember failed generations.
 A processor extension is needed at runtime: ext-gd and/or ext-imagick.
 
 `Srcset::for(Derivatives, PresetRegistry, File, ?array $presetNames = null, ?DateTimeImmutable $expiresAt = null): ?string` — 'url Ww, …'; W = the rendition's real width from `width`/`height` metadata (`TargetSize`), else the preset width; one candidate per width (first wins); a preset that cannot be produced is skipped; null when nothing yields a URL.
-`ImageMetadataStorage implements StorageInterface` — decorator over the
-facade: `add()` records `width`/`height` into `File::$metadata` from the
-bounded image header (policy's recipe; anything unparseable passes through
-untouched). Wire: `StorageInterface::class => fn (Storage $s) => new
-ImageMetadataStorage($s)`.
+`ImageMetadataStorage implements ProxyUrlAwareStorageInterface` (core's;
+extends `StorageInterface`) — decorator over the facade: `add()` records
+`width`/`height` into `File::$metadata` from the bounded image header
+(policy's recipe; anything unparseable passes through untouched).
+`withProxyUrls()` hands the call to the wrapped facade and returns the
+decorator over the result; a wrapped facade without the capability is an
+`InvalidConfigException` naming it. Wire: `StorageInterface::class => fn
+(Storage $s) => new ImageMetadataStorage($s)`.
 
 ## API
 
@@ -35,8 +38,8 @@ ImageMetadataStorage($s)`.
   any preset option requires bumping `version`, or stale objects keep being
   served.
 - A derivative is a sibling object, not a metadata row, placed by the store's
-  layout (`StoreInterface::layout()->derivativePath(File, DerivativeDescriptor)`,
-  core ^0.10): `DirectoryLayout` (default) → `<key>/original.jpg` +
+  layout (`StoreInterface::layout()->derivativePath(StoredObjectId, DerivativeDescriptor)`,
+  core ^0.11): `DirectoryLayout` (default) → `<key>/original.jpg` +
   `<key>/thumb-v1.webp`; `FlatSiblingLayout` → `blobs/ab/cd/<sha>.jpg` +
   `blobs/ab/cd/<sha>-thumb-v1.webp`. Deleting a file deletes what the layout
   names, derivatives included. This package never builds a path itself.
@@ -45,6 +48,12 @@ ImageMetadataStorage($s)`.
   under the flat layout, rows naming one rendition) generate once.
 - A derivative must be a pure function of original bytes + preset version
   (blob-scoped sharing under dedup). No per-owner watermarks here.
+- Pixel stability: within a major version a release changes the pixels an
+  existing preset version renders only for a security or correctness fix, and
+  says so in the changelog; it never regenerates stored renditions (old and
+  new ones of one version coexist); bump the preset `version` to re-render.
+  Decoded pixels of this package's code only — not encoded bytes, not what
+  ImageMagick/libgd upgrades change.
 - Decode guards: `maxSourceBytes` (default 64 MiB) while reading,
   `maxSourcePixels` (default 40'000'000) from the image header before decode.
   A GIF's blocks are walked: a frame not fitting its logical screen is
@@ -109,8 +118,9 @@ ImageMetadataStorage($s)`.
         ],
     ],
     'defaultUrlTtl' => 'PT1H',     // DateInterval spec for urlFor()
-    'lockTimeout' => 10,           // seconds a request waits for another's generation
-    'warmLockTimeout' => 60,       // the same wait for filestorage:warm
+    'lockTimeout' => 'PT10S',      // ISO 8601: how long a request waits for another's generation
+    'warmLockTimeout' => 'PT1M',   // the same wait for filestorage:warm
+                                   // whole seconds only (no months/years/fractions); an integer is refused at boot
     'failureTtl' => 'PT5M',        // how long a failed generation is remembered (needs PSR-16)
     'maxSourceBytes' => 67_108_864,
     'maxSourcePixels' => 40_000_000,
@@ -125,24 +135,35 @@ ImageMetadataStorage($s)`.
 ### `Derivatives` (facade; DI-provided)
 
 ```php
-public function ensure(File $file, string $presetName, ?int $lockTimeoutSeconds = null): bool; // true = generated now
+public function ensure(File $file, string $presetName, ?DateInterval $lockTimeout = null): bool; // true = generated now
 public function stream(File $file, string $presetName): ?StreamInterface; // lazy-generates
 public function urlFor(File $file, string $presetName, ?DateTimeImmutable $expiresAt = null): ?string;
 public function exists(File $file, string $presetName): bool;        // pure probe
-public function descriptor(string $presetName): DerivativeDescriptor; // e.g. thumb-v1.webp
+public function descriptor(File $file, string $presetName): DerivativeDescriptor; // e.g. thumb-v1.webp; same for every file today
 public function withProxyUrls(?ProxyUrlGeneratorInterface $proxyUrls): self; // same facade, another generator
 ```
 
 `urlFor()` order: direct public URL (only when the group's `DeliveryPolicy`
-has `allowDirectPublicUrl`) → store-native temporary URL → signed proxy URL
+has `allowDirectPublicUrl`) → store-native temporary URL (the store gets
+`DeliveryPolicyRegistry::optionsForVariant($file, $descriptor)` — media type
+and disposition; null if it cannot bind them) → signed proxy URL
 (when yii3-filestorage-web is installed; the variant is inside the HMAC) →
 `null` (serve the stream yourself). Generates only for the store-URL branches;
 the proxy URL is minted without generating, but unsupported sources, the byte
 cap and remembered failures still throw. Outside the tenant's request (job,
 mail) mint through a pinned generator:
 `$derivatives->withProxyUrls($hmac->forScope($tenantId))->urlFor(...)` (also
-for `Srcset::for()`); core 0.10's `Storage::withProxyUrls()` does the same for
-originals (concrete `Storage`, `-db`'s `DeduplicatingStorage` 0.4+).
+for `Srcset::for()`); for originals the same hook is core's
+`Url\ProxyUrlAwareStorageInterface::withProxyUrls()` (`Storage`, and decorators
+that hand it on — `ImageMetadataStorage`).
+
+Constructor: `new Derivatives(stores, presets, processor, mutexes,
+deliveryPolicies, clock, DateInterval $defaultUrlTtl = PT1H, ?DateInterval
+$lockTimeout = null /* PT10S */, int $maxSourceBytes, ?ProxyUrlGeneratorInterface
+$proxyUrls, ?CacheInterface $failures, DateInterval $failureTtl = PT5M)`. A
+`lockTimeout` that is not a whole, non-negative number of seconds (months,
+years, fractions, inverted) is `\InvalidArgumentException` — the mutex waits
+whole seconds.
 
 `Derivatives` implements core's `Store\DerivativeResolverInterface` —
 `stream()`/`descriptor()` are that contract; `-web`'s download action serves
@@ -178,7 +199,8 @@ Enums: `Format::{Jpeg,Png,Webp,Gif,Avif}` (`extension()`, `mediaType()`,
 
 ```php
 interface ImageProcessorInterface {
-    public function supports(string $sourceMediaType, Format $output): bool;
+    // The whole preset: answer false for a fit, format or option not implemented — no fallback.
+    public function supports(string $sourceMediaType, Preset $preset): bool;
     public function process(StreamInterface $source, string $sourceMediaType, Preset $preset): ProcessedImage;
 }
 ```
@@ -192,11 +214,16 @@ interface ImageProcessorInterface {
   `ImageProcessorInterface`.
 - `ProcessedImage` — `$stream` (seekable, rewound), `$width`, `$height`.
 - `TargetSize::calculate(int $sourceWidth, int $sourceHeight, Preset $preset)` —
-  the shared pure geometry (output canvas + centered crop window).
+  the shared pure geometry (output canvas + centered crop window); no default
+  branch for an unknown `Fit`. `TargetSize::handles(Fit): bool` — what the
+  built-in processors answer `supports()` by.
 - Imagick applies EXIF orientation and strips metadata; GD does neither
   orientation nor keeps metadata. Animated GIFs become their first frame
-  (Imagick decodes only frame `[0]`); animated WebP too under Imagick (GD
-  cannot decode animated WebP).
+  (Imagick decodes only frame `[0]` and places a frame that does not fill the
+  logical screen on it, transparent around; GD renders the frame alone);
+  animated WebP too under Imagick (GD cannot decode animated WebP). Page
+  geometry left on a source (ImageMagick's virtual canvas in a PNG) is
+  dropped — the image is its pixels.
 
 ### SVG (`…\Svg`)
 
@@ -215,8 +242,17 @@ parsing + post-pass removing `foreignObject`, `animate`, `animateMotion`,
 ### Console
 
 ```bash
-filestorage:warm [--preset=NAME]... [--after=FILE_ID] [--limit=N]
+filestorage:warm [--preset=NAME]... [--after=FILE_ID] [--limit=N] [--format=json]
 ```
+
+`--limit` (default 1000) is a positive whole number; `0` or anything else is
+Symfony's `InvalidOptionException`: `--limit must be a positive whole number,
+got "…"`. `--format=json` prints one object, all keys always present: `ok`,
+`errors` (refusals / what killed the run — not failed renditions), `files`,
+`generated`, `existing`, `skipped`, `failed`, `nextCursor` (`{"store": null,
+"after": "<file id>"}` or null once the last row was seen), `log` (the text
+lines). `new WarmCommand($derivatives, $presets, $repository, ?DateInterval
+$lockTimeout = null /* PT1M */)`.
 
 Pre-generates through `Derivatives::ensure()` (the same locked path as lazy,
 waiting `warmLockTimeout`). Idempotent, resumable via `--after`; `Last id:` is
