@@ -32,6 +32,11 @@ return [
         'failureTtl' => 'PT5M',
         'maxSourceBytes' => 67_108_864,
         'maxSourcePixels' => 40_000_000,
+        // The pixel memory ImageMagick may take for one source — outside
+        // PHP's memory_limit, so the worker needs it on top. A source over it
+        // is refused instead of getting the worker killed; 0 leaves it to
+        // ImageMagick's own limits. GD allocates inside memory_limit.
+        'maxImagickMemoryBytes' => 805_306_368,
         'svg' => [
             'maxBytes' => 2_097_152,
             'maxElements' => 10_000,

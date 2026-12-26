@@ -37,6 +37,7 @@ return [
         streams: $streams,
         maxSourceBytes: $params['rasuvaeff/yii3-filestorage-images']['maxSourceBytes'],
         maxSourcePixels: $params['rasuvaeff/yii3-filestorage-images']['maxSourcePixels'],
+        maxImagickMemoryBytes: $params['rasuvaeff/yii3-filestorage-images']['maxImagickMemoryBytes'],
     ),
 
     SvgSanitizerInterface::class => static fn (): SvgSanitizerInterface => new EnshrinedSvgSanitizer(

@@ -116,4 +116,31 @@ final class CompositeImageProcessorTest
             $expected,
         );
     }
+
+    /**
+     * The memory budget is ImageMagick's: both Imagick processors get it, GD
+     * — which allocates inside PHP's `memory_limit` — takes none.
+     */
+    public function fromAvailableHandsTheMemoryBudgetToTheImagickProcessors(): void
+    {
+        if (!\extension_loaded('imagick')) {
+            throw new \Testo\Core\Exception\SkipTest('ext-imagick is not loaded');
+        }
+
+        $composite = CompositeImageProcessor::fromAvailable(new Psr17Factory(), maxImagickMemoryBytes: 4096);
+        $processors = (new \ReflectionProperty(CompositeImageProcessor::class, 'processors'))->getValue($composite);
+
+        $budgets = [];
+        foreach (\is_array($processors) ? $processors : [] as $processor) {
+            if (\is_object($processor) && property_exists($processor, 'maxMemoryBytes')) {
+                $budgets[$processor::class] = (new \ReflectionProperty($processor, 'maxMemoryBytes'))
+                    ->getValue($processor);
+            }
+        }
+
+        Assert::same($budgets, [
+            \Rasuvaeff\Yii3FilestorageImages\Processing\ImagickImageProcessor::class => 4096,
+            \Rasuvaeff\Yii3FilestorageImages\Processing\PdfPreviewProcessor::class => 4096,
+        ]);
+    }
 }

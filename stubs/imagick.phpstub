@@ -23,7 +23,9 @@ class Imagick
     public const int ORIENTATION_RIGHTBOTTOM = 7;
     public const int ORIENTATION_LEFTBOTTOM = 8;
 
+    public const int RESOURCETYPE_DISK = 2;
     public const int RESOURCETYPE_HEIGHT = 4;
+    public const int RESOURCETYPE_MEMORY = 6;
     public const int RESOURCETYPE_WIDTH = 10;
     public const int RESOURCETYPE_LISTLENGTH = 11;
 

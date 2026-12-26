@@ -67,11 +67,16 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
     /**
      * @param int<0, max> $maxSourceBytes Zero means no cap.
      * @param int<0, max> $maxSourcePixels Zero means no cap.
+     * @param int<0, max> $maxMemoryBytes The pixel memory ImageMagick may
+     *        take for the rendered page, outside PHP's `memory_limit`
+     *        ({@see ImagickMemoryBudget}); ghostscript, a process of its own,
+     *        is not counted. Zero leaves it to ImageMagick's own limits.
      */
     public function __construct(
         private StreamFactoryInterface $streams,
         private int $maxSourceBytes = 67_108_864,
         private int $maxSourcePixels = 40_000_000,
+        private int $maxMemoryBytes = 805_306_368,
     ) {}
 
     #[Override]
@@ -115,6 +120,7 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
         }
 
         $image = new \Imagick();
+        $budget = ImagickMemoryBudget::enter($this->maxMemoryBytes);
 
         try {
             [$dpi, $pageWidth, $pageHeight] = $this->renderGeometry($spool);
@@ -159,7 +165,8 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
 
                 $blob = $image->getImageBlob();
             } catch (\ImagickException $exception) {
-                throw ImagickFailure::from($exception, 'Imagick could not render the PDF');
+                throw $budget->refusal($exception)
+                    ?? ImagickFailure::from($exception, 'Imagick could not render the PDF');
             }
 
             if ($blob === '') {
@@ -173,6 +180,7 @@ final readonly class PdfPreviewProcessor implements ImageProcessorInterface
             );
         } finally {
             $image->clear();
+            $budget->leave();
             @unlink($spool);
         }
     }

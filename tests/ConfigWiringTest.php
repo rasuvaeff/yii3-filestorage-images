@@ -30,6 +30,7 @@ use Rasuvaeff\Yii3FilestorageImages\Tests\Support\SignedProxyUrlGenerator;
 use ReflectionProperty;
 use Testo\Assert;
 use Testo\Codecov\CoversNothing;
+use Testo\Core\Exception\SkipTest;
 use Testo\Test;
 use Yiisoft\Di\Container;
 use Yiisoft\Di\ContainerConfig;
@@ -113,6 +114,39 @@ final class ConfigWiringTest
         Assert::null($failures->getValue($without->get(Derivatives::class)));
     }
 
+    /**
+     * The shipped ImageMagick memory budget — 768 MiB — reaches the Imagick
+     * processors the composite builds, and an application's own value
+     * replaces it.
+     */
+    public function theImagickMemoryBudgetFlowsFromParams(): void
+    {
+        if (!\extension_loaded('imagick')) {
+            throw new SkipTest('ext-imagick is not loaded');
+        }
+
+        $budgets = static function (ImageProcessorInterface $composite): array {
+            $processors = (new ReflectionProperty(CompositeImageProcessor::class, 'processors'))->getValue($composite);
+            $budgets = [];
+            foreach (\is_array($processors) ? $processors : [] as $processor) {
+                if (\is_object($processor) && property_exists($processor, 'maxMemoryBytes')) {
+                    $budgets[] = (new ReflectionProperty($processor, 'maxMemoryBytes'))->getValue($processor);
+                }
+            }
+
+            return $budgets;
+        };
+
+        Assert::same($budgets($this->container()->get(ImageProcessorInterface::class)), [805_306_368, 805_306_368]);
+
+        $params = $this->params();
+        $params['rasuvaeff/yii3-filestorage-images']['maxImagickMemoryBytes'] = 0;
+        $definitions = (static fn(array $params): array => require __DIR__ . '/../config/di.php')($params);
+        $own = new Container(ContainerConfig::create()->withDefinitions($definitions + $this->serviceDoubles()));
+
+        Assert::same($budgets($own->get(ImageProcessorInterface::class)), [0, 0]);
+    }
+
     public function shippedPresetParamsBuildTheDocumentedShape(): void
     {
         $params = $this->params();
@@ -162,7 +196,8 @@ final class ConfigWiringTest
         $own = $this->params()['rasuvaeff/yii3-filestorage-images'];
 
         foreach ([
-            'presets', 'defaultUrlTtl', 'lockTimeout', 'warmLockTimeout', 'failureTtl', 'maxSourceBytes', 'maxSourcePixels', 'svg',
+            'presets', 'defaultUrlTtl', 'lockTimeout', 'warmLockTimeout', 'failureTtl', 'maxSourceBytes', 'maxSourcePixels',
+            'maxImagickMemoryBytes', 'svg',
         ] as $key) {
             Assert::true(\array_key_exists($key, $own), "params is missing \"{$key}\"");
         }

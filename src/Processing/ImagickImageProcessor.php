@@ -42,11 +42,18 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
     /**
      * @param int<0, max> $maxSourceBytes Zero means no cap.
      * @param int<0, max> $maxSourcePixels Zero means no cap.
+     * @param int<0, max> $maxMemoryBytes The pixel memory ImageMagick may
+     *        take for one source, outside PHP's `memory_limit`; a source that
+     *        needs more is refused instead of spilling to disk or getting the
+     *        worker killed ({@see ImagickMemoryBudget}). The worker needs this
+     *        much on top of PHP's own memory. Zero leaves it to ImageMagick's
+     *        own limits.
      */
     public function __construct(
         private StreamFactoryInterface $streams,
         private int $maxSourceBytes = 67_108_864,
         private int $maxSourcePixels = 40_000_000,
+        private int $maxMemoryBytes = 805_306_368,
     ) {}
 
     #[Override]
@@ -99,6 +106,10 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
         [$frameWidth, $frameHeight] = $this->firstFrame($bytes, $selector);
 
         $image = new Imagick();
+        // Held from the read to the encode: the crop and the rotation each
+        // keep a second copy of the frame while they run, and that — not the
+        // read — is the peak.
+        $budget = ImagickMemoryBudget::enter($this->maxMemoryBytes);
 
         try {
             try {
@@ -136,7 +147,8 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
 
                 $blob = $image->getImageBlob();
             } catch (ImagickException $exception) {
-                throw ImagickFailure::from($exception, 'Imagick could not process the image');
+                throw $budget->refusal($exception)
+                    ?? ImagickFailure::from($exception, 'Imagick could not process the image');
             }
 
             if ($blob === '') {
@@ -150,6 +162,7 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
             );
         } finally {
             $image->clear();
+            $budget->leave();
         }
     }
 
@@ -204,9 +217,8 @@ final readonly class ImagickImageProcessor implements ImageProcessorInterface
      * ping — skipped under ZTS, where the limits are shared between threads.
      * The limits are process-wide state, so they are only ever lowered,
      * and put back as soon as the read returns — the application's own
-     * Imagick use, and the next file, must not inherit them. (The area and
-     * memory limits are not used: past them ImageMagick 7 moves the pixel
-     * cache to disk instead of refusing.)
+     * Imagick use, and the next file, must not inherit them. (Memory is
+     * bounded around the whole pipeline, not here: {@see ImagickMemoryBudget}.)
      *
      * @param positive-int $width
      * @param positive-int $height
