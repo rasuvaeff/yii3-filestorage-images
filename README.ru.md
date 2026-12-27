@@ -19,8 +19,8 @@ SVG-санитайзер для единственного формата изо
 > Работаете с AI-ассистентом? [llms.txt](llms.txt) содержит компактный API-справочник, который можно передать модели.
 > Проекты с Composer-плагином [llm/skills](https://github.com/roxblnfk/skills) автоматически получают скилл этого пакета в `.agents/skills/` при установке.
 
-**Статус: `0.x`.** API может меняться, пока интеграция отдачи вариантов через
-`-web` обкатывается против этого пакета.
+**Стабильно: SemVer с 1.0.** Помеченное `@api` меняется несовместимо только в
+мажорной версии.
 
 ## Что делает
 
@@ -89,7 +89,7 @@ SVG-санитайзер для единственного формата изо
 ## Требования
 
 - PHP 8.3 – 8.6, `ext-dom`, `ext-libxml`
-- `rasuvaeff/yii3-filestorage` ^0.11
+- `rasuvaeff/yii3-filestorage` ^1.0
 - Расширение-процессор: `ext-gd` и/или `ext-imagick` (при обоих предпочитается
   Imagick — он применяет EXIF-ориентацию и покрывает больше форматов)
 - Драйвер `yiisoft/mutex` для лока генерации (например `yiisoft/mutex-file`)
@@ -230,7 +230,7 @@ final readonly class AvatarPresenter
 потребляет download-экшен из `yii3-filestorage-web` для отдачи variant-токенов,
 так что установка обоих пакетов и есть вся проводка: `urlFor()` начинает
 отдавать подписанные прокси-URL для приватного filesystem-стора, и эти URL
-разрешаются (`yii3-filestorage-web` на ядре ^0.11). `UnknownPresetException` наследует core-овский
+разрешаются (`yii3-filestorage-web` на ядре ^1.0). `UnknownPresetException` наследует core-овский
 `UnresolvableVariantException` — сигнал «ответь 404».
 
 Словарь ошибок: `UnknownPresetException` (нет в whitelist — мапьте в 404),
