@@ -60,6 +60,12 @@ because the processor tests throw `SkipTest` without them — a coverage
 or mutation run that skips them measures a different package than CI
 does. Run `make test-images` whenever a processor changes.
 
+Under `composer mutation` (it sets `MUTATION_RUN=1`) three tests with broken
+PDFs are skipped: ghostscript writes to the STDERR it inherits, and Infection
+aborts its initial run on any STDERR output. A new test that makes ghostscript
+fail needs the same guard; one that renders a valid page does not. Infection
+sets its own `INFECTION` variable for mutant processes only, not for that run.
+
 ## Invariants & gotchas
 
 - The composer:2 image ships neither gd nor imagick. `psalm.xml` therefore

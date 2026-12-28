@@ -33,15 +33,6 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-
         $processed = $this->processor()->process(
             $this->stream(Pdf::page(200, 100)),
             'application/pdf',
@@ -105,15 +96,6 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-
         $processor = new PdfPreviewProcessor(new Psr17Factory(), maxSourceBytes: 1_048_576, maxSourcePixels: 100_000);
 
         // Unsupported — the same verdict the raster guards give, so warm
@@ -132,15 +114,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         $processed = $this->processor()->process(
@@ -170,12 +143,6 @@ final class PdfPreviewProcessorTest
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
         }
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-        if (getenv('INFECTION')) {
-            throw new SkipTest('a crashing gs aborts the Infection process group');
-        }
 
         Expect::exception(UnsupportedSourceException::class)->withMessageContaining('2000x2000 points');
 
@@ -199,12 +166,6 @@ final class PdfPreviewProcessorTest
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
         }
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-        if (getenv('INFECTION')) {
-            throw new SkipTest('a crashing gs aborts the Infection process group');
-        }
 
         Assert::same(
             ImagickPolicy::run(
@@ -224,22 +185,12 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        if (getenv('MUTATION_RUN')) {
+            // Ghostscript reports the broken page on the STDERR it inherits,
+            // and Infection aborts its initial test run on any STDERR output.
+            // `composer mutation` sets the flag; every other run has the test.
+            throw new SkipTest('ghostscript writes to STDERR, which aborts the Infection run');
         }
-        if (getenv('INFECTION')) {
-            // A ghostscript fatal abort sends SIGTERM to its process group,
-            // which under Infection's initial run takes the whole Testo
-            // suite down with exit 143. The guard these tests prove runs in
-            // every other context; Infection's initial pass skips the crash.
-            throw new SkipTest('a crashing gs aborts the Infection process group');
-        }
-
 
         // Ghostscript refuses a zero MediaBox side itself (as a geometry
         // error); whatever of the two fires, it is a processing error.
@@ -257,15 +208,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         // Baseline 200x100 = 20,000 px; the cap exactly that holds the render
@@ -288,15 +230,6 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-
         $processor = new PdfPreviewProcessor(new Psr17Factory(), maxSourceBytes: 1_048_576, maxSourcePixels: 0);
 
         $processed = $processor->process(
@@ -315,13 +248,11 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        if (getenv('MUTATION_RUN')) {
+            // Ghostscript reports the broken page on the STDERR it inherits,
+            // and Infection aborts its initial test run on any STDERR output.
+            // `composer mutation` sets the flag; every other run has the test.
+            throw new SkipTest('ghostscript writes to STDERR, which aborts the Infection run');
         }
 
         Expect::exception(ProcessingFailedException::class);
@@ -342,15 +273,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         // Page 200x100 pt = 20,000 px at the 72-DPI baseline; the cap just
@@ -383,9 +305,6 @@ final class PdfPreviewProcessorTest
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
         }
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
 
         $processed = (new PdfPreviewProcessor(new Psr17Factory(), maxSourcePixels: 1_000_000))->process(
             $this->stream($pdf),
@@ -412,22 +331,12 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            // CI's mutation job (Ubuntu ImageMagick6) loses the whole Testo
-            // suite to a SIGTERM the first time a ghostscript render runs
-            // under Infection; Alpine/ImageMagick7 — the local `make
-            // mutation` gate — runs the full suite with renders. The direct
-            // coverage step on CI executes every render test on every push.
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
+        if (getenv('MUTATION_RUN')) {
+            // Ghostscript reports the broken page on the STDERR it inherits,
+            // and Infection aborts its initial test run on any STDERR output.
+            // `composer mutation` sets the flag; every other run has the test.
+            throw new SkipTest('ghostscript writes to STDERR, which aborts the Infection run');
         }
-        if (getenv('INFECTION')) {
-            // A ghostscript fatal abort sends SIGTERM to its process group,
-            // which under Infection's initial run takes the whole Testo
-            // suite down with exit 143. The guard these tests prove runs in
-            // every other context; Infection's initial pass skips the crash.
-            throw new SkipTest('a crashing gs aborts the Infection process group');
-        }
-
 
         Expect::exception(ProcessingFailedException::class);
 
@@ -448,10 +357,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         $thrown = ImagickLimits::with(
@@ -484,10 +389,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         $types = [\Imagick::RESOURCETYPE_MEMORY, \Imagick::RESOURCETYPE_DISK];
@@ -550,10 +451,6 @@ final class PdfPreviewProcessorTest
             throw new SkipTest('the imagick PDF delegate is not available');
         }
 
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
-        }
-
         // A 200x100-point page under the default pixel cap renders at the
         // full 150 DPI onto a fixed media of its pinged size. Painted, not
         // blank: a blank page looks the same trimmed or squashed.
@@ -576,10 +473,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         $trimmed = $this->render(
@@ -635,10 +528,6 @@ final class PdfPreviewProcessorTest
     {
         if (!$this->available()) {
             throw new SkipTest('the imagick PDF delegate is not available');
-        }
-
-        if (getenv('SKIP_PDF_RENDERS')) {
-            throw new SkipTest('PDF renders under Infection are the local gate\'s job');
         }
 
         $pdf = Pdf::page(200, 100);
