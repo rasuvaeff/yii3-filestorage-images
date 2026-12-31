@@ -665,7 +665,7 @@ final class ImagickImageProcessorTest
         $out = new \Imagick();
         $out->readImageBlob((string) $processed->stream);
 
-        Assert::same($out->getImageProfiles('*', false), []);
+        Assert::same($out->getImageProfiles('*', include_values: false), []);
     }
 
     /**
